@@ -5,13 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 合并到哪个 Release 标签（例如 v1.0.0；留空自动匹配当前标签或最新 Release）
+        description: 指定标签（如 v1.0.0）；留空时若上方选了 Tag 则发到该 Tag，选分支则仅编译测试
         type: string
         default: ""
-      publish:
-        description: 编译完成后上传并合并到 Release 列表
-        type: boolean
-        default: true
 
 permissions:
   contents: write # 发 Release 用
@@ -38,7 +34,7 @@ jobs:
           path: target/moni-cat-macos-arm64.zip
           retention-days: 14
       - name: 发到 Release
-        if: ${{ inputs.publish }}
+        if: inputs.tag != '' || github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -51,16 +47,7 @@ jobs:
             TAG="$REF_NAME"
           fi
           if [ -z "$TAG" ]; then
-            TAG=$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)
-          fi
-          if [ -z "$TAG" ]; then
-            TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)
-          fi
-          if [ -z "$TAG" ]; then
-            TAG=$(gh api "repos/$GH_REPO/tags" --jq '[.[].name | select(startswith("v"))][0] // empty' 2>/dev/null || true)
-          fi
-          if [ -z "$TAG" ]; then
-            echo "::warning::未找到任何 Release 或 v* 标签，已跳过上传到 Release。"
+            echo "未指定标签，跳过发布到 Release。"
             exit 0
           fi
           echo "目标 Release: $TAG"
