@@ -1,0 +1,9 @@
+# 编译产物
+/target/
+
+# 可以由 s2-assets/raw 重新生成：build.py → frames/，preview.py → preview/
+/s2-assets/frames/
+/s2-assets/preview/
+
+__pycache__/
+*.pyc

@@ -1,0 +1,186 @@
+//! 菜单内容：项目与 Windows 版 `menu.rs` 一致，文字共用 `moni_core::text`；这里不碰 AppKit。
+
+use moni_core::text::{self, Lang, Text};
+
+/// 猫身大小档位（点）。
+pub const SIZES: [(u32, &str); 4] = [(56, "56"), (80, "80"), (112, "112"), (144, "144")];
+/// 奔跑速度档位（最高速度，点/秒）。
+pub const SPEEDS: [u32; 3] = [500, 900, 1400];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Action {
+    Follow(bool),
+    Size(u32),
+    Speed(u32),
+    Play(bool),
+    Mood(bool),
+    Lang(Lang),
+    Show,
+    Scoot,
+    Reset,
+    Exit,
+}
+
+/// 菜单里能调的几项。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Options {
+    pub follow: bool,
+    pub size: u32,
+    pub speed: u32,
+    pub play: bool,
+    pub mood: bool,
+    pub lang: Lang,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            follow: true,
+            size: 80,
+            speed: 900,
+            play: true,
+            mood: true,
+            lang: text::lang(),
+        }
+    }
+}
+
+impl Options {
+    /// 这一项要不要打勾。
+    pub fn is_on(&self, action: Action) -> bool {
+        match action {
+            Action::Follow(on) => self.follow == on,
+            Action::Size(v) => self.size == v,
+            Action::Speed(v) => self.speed == v,
+            Action::Play(on) => self.play == on,
+            Action::Mood(on) => self.mood == on,
+            Action::Lang(lang) => self.lang == lang,
+            Action::Show | Action::Scoot | Action::Reset | Action::Exit => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Entry {
+    Header(&'static str),
+    Item(&'static str, Action),
+    /// Windows 版并排的几个按钮，这里收进子菜单。
+    Group(&'static str, Vec<(&'static str, Action)>),
+    Separator,
+}
+
+pub fn entries(t: &Text) -> Vec<Entry> {
+    let switch = |action: fn(bool) -> Action| vec![(t.on, action(true)), (t.off, action(false))];
+    vec![
+        Entry::Header(t.follow_mode),
+        Entry::Item(t.stay, Action::Follow(false)),
+        Entry::Item(t.chase, Action::Follow(true)),
+        Entry::Header(t.ctrl_hint),
+        Entry::Separator,
+        Entry::Group(
+            t.size,
+            SIZES.map(|(v, label)| (label, Action::Size(v))).to_vec(),
+        ),
+        Entry::Group(
+            t.speed,
+            [0, 1, 2]
+                .map(|i| (t.speeds[i], Action::Speed(SPEEDS[i])))
+                .to_vec(),
+        ),
+        Entry::Group(t.play, switch(Action::Play)),
+        Entry::Group(t.mood, switch(Action::Mood)),
+        Entry::Group(
+            t.language,
+            Lang::ALL
+                .map(|lang| (lang.native_name(), Action::Lang(lang)))
+                .to_vec(),
+        ),
+        Entry::Separator,
+        Entry::Item(t.show_all, Action::Show),
+        Entry::Item(t.scoot, Action::Scoot),
+        Entry::Item(t.reset, Action::Reset),
+        Entry::Item(t.exit, Action::Exit),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use moni_core::text::Lang;
+
+    use super::*;
+
+    const WINDOWS_MENU: &str = include_str!("../../moni-cat/src/menu.rs");
+
+    /// 文字两边共用，这里核对项目和顺序：Windows 菜单里依次用到的字段，这边也依次用到。
+    #[test]
+    fn entries_match_the_windows_menu() {
+        let start = WINDOWS_MENU.find("header(&mut out, &mut y, t.").unwrap();
+        let end = WINDOWS_MENU.find("out.height_dip = y").unwrap();
+        for lang in Lang::ALL {
+            let t = lang.text();
+            let fields = WINDOWS_MENU[start..end].split("t.").skip(1);
+            let mut windows = Vec::new();
+            for f in fields {
+                let name = f.split(|c: char| !c.is_ascii_lowercase() && c != '_');
+                match name.into_iter().next().unwrap_or_default() {
+                    "follow_mode" => windows.push(t.follow_mode),
+                    "stay" => windows.push(t.stay),
+                    "chase" => windows.push(t.chase),
+                    "ctrl_hint" => windows.push(t.ctrl_hint),
+                    "size" => {
+                        windows.push(t.size);
+                        windows.extend(SIZES.map(|s| s.1));
+                    }
+                    "speed" => windows.push(t.speed),
+                    "speeds" => windows.extend(t.speeds),
+                    "play" => windows.push(t.play),
+                    "mood" => windows.push(t.mood),
+                    "language" => {
+                        windows.push(t.language);
+                        windows.extend(Lang::ALL.map(Lang::native_name));
+                    }
+                    "on" => windows.push(t.on),
+                    "off" => windows.push(t.off),
+                    "show_all" => windows.push(t.show_all),
+                    "scoot" => windows.push(t.scoot),
+                    "reset" => windows.push(t.reset),
+                    "exit" => windows.push(t.exit),
+                    // `out.items` 之类，不是文字。
+                    _ => {}
+                }
+            }
+            let mut ours = Vec::new();
+            for entry in entries(t) {
+                match entry {
+                    Entry::Header(s) | Entry::Item(s, _) => ours.push(s),
+                    Entry::Group(s, items) => {
+                        ours.push(s);
+                        ours.extend(items.iter().map(|i| i.0));
+                    }
+                    Entry::Separator => {}
+                }
+            }
+            assert_eq!(ours, windows, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn each_choice_has_exactly_one_tick() {
+        let state = Options::default();
+        let entries = entries(Lang::En.text());
+        for entry in &entries {
+            if let Entry::Group(name, items) = entry {
+                let on = items.iter().filter(|i| state.is_on(i.1)).count();
+                assert_eq!(on, 1, "{name}");
+            }
+        }
+        let follow: Vec<bool> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(_, a @ Action::Follow(_)) => Some(state.is_on(*a)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(follow, [false, true]);
+    }
+}

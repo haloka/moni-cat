@@ -1,0 +1,44 @@
+# 只能手动触发：在 Actions 页面选 macOS，点 Run workflow。Apple 芯片，macOS 26。
+name: macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 发到哪个已有的标签，例如 v0.1.0；留空只编译和测试
+        type: string
+        default: ""
+
+permissions:
+  contents: write # 发 Release 用
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - run: rustup target add aarch64-apple-darwin
+      - run: cargo test --workspace --locked
+      - run: bash crates/moni-cat-mac/bundle.sh
+      # 云端机器没有真人和真鼠标，这一步只供参考，不拦着发版。
+      - name: 自检
+        run: target/aarch64-apple-darwin/release/moni-cat-mac --self-test
+        continue-on-error: true
+        timeout-minutes: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moni-cat-macos-arm64
+          path: target/moni-cat-macos-arm64.zip
+          retention-days: 14
+      - name: 发到 Release
+        if: inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" target/moni-cat-macos-arm64.zip --clobber

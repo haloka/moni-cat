@@ -1,0 +1,17 @@
+//! 墨霓的共用部分：Windows 和 macOS 用同一套跟随、动作规则、绘制和素材。
+//!
+//! 各平台只需要自己提供窗口、鼠标和托盘。
+
+pub mod anime;
+pub mod brain;
+pub mod follow;
+mod frames;
+pub mod geometry;
+pub mod manners;
+pub mod play;
+pub mod smear;
+pub mod sprite;
+pub mod stage;
+pub mod system;
+pub mod text;
+pub mod vitals;

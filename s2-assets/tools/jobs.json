@@ -1,0 +1,564 @@
+{
+  "_common": {
+    "cat": "Image 1 is the reference character: a tiny chibi kitten with a very large round head (about 60% of total height), short pear-shaped body, small pointed ears with light peach inner ear, two small vertical oval eyes that are orange at the top fading to yellow and green at the bottom with NO pupils, no visible nose or mouth, thin curved whiskers, small spiky fur tufts at the cheeks and beside the ears, four tiny short legs, and a slim tail that curls up at the tip. Keep exactly this character, these proportions and this simple flat 2D illustration style. No 3D shading, no realistic fur, no text, no labels, no numbers, no grid lines, no ground line, no floor, no reflection, no shadow, no sparkles.",
+    "neon": "Rendering style: the whole cat is filled with solid near-black, and its edges are drawn with the same thin glowing neon contour line as the reference: warm red and orange on the ears and upper left, yellow on the top and right of the head, cyan and blue on the cheeks, chest and back, warm orange-yellow at the paws, violet at the tail tip. The contour also separates the head from the body and the legs from the body. Fully transparent background.",
+    "flat": "Rendering style: a flat color-coded part map, like a cel-animation separation sheet. Every body part is filled with ONE perfectly uniform flat color, crisp hard edges, no outlines, no gradients, no glow, no shading. Use exactly: head and outer ears = pure red #FF0000; inner ears = pure yellow #FFFF00; both eyes = pure white #FFFFFF; torso = pure blue #0000FF; the two legs nearest to the viewer = pure green #00FF00; the two legs farther from the viewer = dark green #006400; tail = pure magenta #FF00FF. Do not draw whiskers. Fully transparent background.",
+    "sheet3": "Layout: exactly three drawings of the same cat in one horizontal row, evenly spaced with wide empty gaps, all the same size, feet aligned on the same invisible baseline.",
+    "sheet4": "Layout: exactly four drawings of the same cat in one horizontal row, evenly spaced with wide empty gaps, all the same size, drawn as consecutive animation frames.",
+    "style2": "Image 2 is an approved animation sheet of the same cat. Match Image 2 exactly in rendering: same line thickness, same double neon contour with soft glow, same near-black fill with a faint warm brown tint, same peach inner ears, same spiky fur tufts, same eye size and colors, same head size and the same stubby legs with small rounded paws.",
+    "sheet2": "Layout: exactly two drawings of the same cat side by side with a wide empty gap, both the same size, feet aligned on the same invisible baseline.",
+    "mid": "Image 2 is an approved 4-frame looping run cycle (key frames K1, K2, K3, K4 from left to right). Draw the four IN-BETWEEN frames that belong between them, in the same layout, same scale, same cell positions and same rendering as Image 2: 1st drawing = halfway between K1 and K2; 2nd = halfway between K2 and K3; 3rd = halfway between K3 and K4; 4th = halfway between K4 and K1. The head must stay identical to Image 2 in size, shape, angle and horizontal position in its cell, with only a small smooth vertical bob halfway between the neighbours. Only the legs, the body arch and the tail change, and every leg must be clearly in a position halfway between the two neighbouring key frames; do NOT copy a key frame.",
+    "sheet8": "Layout: exactly eight drawings of the same cat in ONE horizontal row, evenly spaced with clear empty gaps, all the same size, drawn as consecutive animation frames.",
+    "face": "Image 3 shows the approved sitting cat; use the LEFT cat of Image 3 (front view, sitting) as the exact base. Draw that same sitting front view four times: body, paws and tail are identical in all four drawings and identical to the base; only the eyes, the ears, the head tilt and, where stated, a tiny mouth change. Keep expressions simple, cute and readable at very small size, using the same glowing line style and the same eye colors. No hearts, no symbols, no letters, no sweat drops, nothing floating around the cat."
+  },
+  "sit_neon": {
+    "common": [
+      "cat",
+      "neon",
+      "sheet3"
+    ],
+    "aspect": "16:9",
+    "background": "transparent",
+    "prompt": "Character turnaround of the cat SITTING upright calmly. Left: seen from the front, facing the viewer, both eyes symmetric. Middle: three-quarter view turned to the right, same pose as the reference. Right: pure side profile facing right, one eye visible."
+  },
+  "sit_flat": {
+    "common": [
+      "cat",
+      "flat",
+      "sheet3"
+    ],
+    "aspect": "16:9",
+    "background": "transparent",
+    "prompt": "Character turnaround of the cat SITTING upright calmly. Left: seen from the front, facing the viewer, both eyes symmetric. Middle: three-quarter view turned to the right, same pose as the reference. Right: pure side profile facing right, one eye visible."
+  },
+  "run_side_neon": {
+    "common": [
+      "cat",
+      "neon",
+      "sheet4"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "A 4-frame looping RUN cycle in side view, running to the right, big head kept level, tail streaming behind. Frame 1: contact, front legs reaching far forward and hind legs stretched far back, body long and low. Frame 2: gathering, front legs under the chest and hind legs swinging forward. Frame 3: all four legs tucked together under the belly, back arched, body short, airborne. Frame 4: push-off, hind legs pushing back on the ground, front legs lifting forward."
+  },
+  "run_side_flat": {
+    "common": [
+      "cat",
+      "flat",
+      "sheet4"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "A 4-frame looping RUN cycle in side view, running to the right, big head kept level, tail streaming behind. Frame 1: contact, front legs reaching far forward and hind legs stretched far back, body long and low. Frame 2: gathering, front legs under the chest and hind legs swinging forward. Frame 3: all four legs tucked together under the belly, back arched, body short, airborne. Frame 4: push-off, hind legs pushing back on the ground, front legs lifting forward."
+  },
+  "sit2_neon": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet2"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "16:9",
+    "background": "transparent",
+    "prompt": "The cat SITTING calmly. The body is tiny, round and squat like in Image 1: the head alone is about two thirds of the total height, the body is narrower than the head, and the legs are very short stubs that barely show below the round body. Left drawing: seen straight from the front, facing the viewer, head upright and symmetric, both eyes at the same height, tail curling out to the left side. Right drawing: side profile facing right, one eye visible near the right edge of the face, both ears visible, tail curling up behind on the left."
+  },
+  "run_down_neon": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "A 4-frame looping RUN cycle seen from the FRONT, the cat running straight toward the viewer. The head faces the viewer, symmetric, both eyes visible at the same height, and keeps the same size and shape in all four frames. The tiny body is mostly hidden behind and below the head. Tail tip visible above one side of the back. Frame 1: left front paw reaches forward and down, right front paw lifted. Frame 2: both front paws under the chest, body slightly lower. Frame 3: right front paw reaches forward and down, left front paw lifted. Frame 4: all paws tucked up, body in the air, slightly higher."
+  },
+  "run_up_neon": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "A 4-frame looping RUN cycle seen from directly BEHIND, the cat running straight away from the viewer. We see the back of the big round head: NO face, NO eyes, NO inner ears, only the dark backs of the two pointed ears; whisker tips may stick out slightly at both sides. Below it the small round rump with the tail raised and curling in the middle, and the two hind paws with small paw pads. The head keeps the same size and shape in all four frames. Frame 1: left hind leg kicks back toward the viewer, right hind leg under the body. Frame 2: both hind legs under the body, body slightly lower. Frame 3: right hind leg kicks back toward the viewer, left hind leg under the body. Frame 4: all paws tucked, body in the air, slightly higher."
+  },
+  "sit34_neon": {
+    "common": [
+      "cat",
+      "style2",
+      "neon"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "1:1",
+    "background": "transparent",
+    "prompt": "Draw exactly ONE cat, centered, filling about 70% of the image height. Redraw the SITTING pose of Image 1 as faithfully as possible: three-quarter view turned to the right, the large head tilted to its right side (the left ear lower than the right ear), left eye lower than right eye, whiskers on both sides, spiky fur on the right side of the head and on the chest, tiny round squat body, tail lying low to the left and curling up into a round hook at the tip. The only change: finish the bottom of the body cleanly with small rounded paws and a rounded contour, as if cut out, with no floor light and nothing below the paws."
+  },
+  "run_side_mid": {
+    "common": [
+      "cat",
+      "neon",
+      "sheet4",
+      "mid"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Side view, running to the right."
+  },
+  "run_down_mid": {
+    "common": [
+      "cat",
+      "neon",
+      "sheet4",
+      "mid"
+    ],
+    "refs": [
+      "run_down_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Front view, the cat runs straight toward the viewer."
+  },
+  "run_up_mid": {
+    "common": [
+      "cat",
+      "neon",
+      "sheet4",
+      "mid"
+    ],
+    "refs": [
+      "run_up_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Back view, the cat runs straight away from the viewer: no face, no eyes, dark backs of the ears, paw pads visible on lifted hind paws."
+  },
+  "run_side8": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet8"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "8:1",
+    "background": "transparent",
+    "prompt": "An 8-frame looping bounding RUN cycle in side view, running to the right. The head keeps the same size, shape and level angle in all frames. 1: hind legs push off the ground, front legs reach forward. 2: fully stretched in the air, front legs far forward, hind legs far back. 3: front paws touch the ground, hind legs still behind. 4: front legs vertical under the chest, hind legs swinging forward. 5: gathered, back arched, hind paws pass the front paws, airborne and compact. 6: hind paws reach forward and touch the ground, front paws lifting. 7: hind legs vertical, front legs folded and lifted. 8: hind legs begin to push, front legs start to reach. The tail waves smoothly from frame to frame."
+  },
+  "jump": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Three-quarter side view facing right. A happy jump straight up. Drawing 1: anticipation, crouching low, body squashed wide, ears slightly back, normal eyes. Drawing 2: launch, body stretched tall, hind legs straight below, front paws raised, normal eyes wide. Drawing 3: top of the jump, joyful, all four paws tucked up, eyes happily closed as two glowing upward arcs, tail curled up high. Drawing 4: landing, body squashed low and wide, front paws spread, eyes happily closed as two glowing upward arcs. Head size stays the same."
+  },
+  "held": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Front view. The cat is being held up by the scruff of its neck by an INVISIBLE hand and dangles in the air: do not draw any hand. The head is upright facing the viewer, the scruff at the top of the neck slightly pulled up, the small body hangs straight down longer than usual, the four stubby legs and the tail dangle loosely, pink paw pads partly visible. A swinging loop: drawing 1: body and legs swing to the left; 2: hanging straight, legs together; 3: body and legs swing to the right; 4: hanging straight, legs apart and wriggling. Expression in drawings 1 and 3: eyes wide and surprised. Expression in drawings 2 and 4: eyes squeezed shut like > <, drawn as glowing lines."
+  },
+  "rest": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Resting sequence, three-quarter view facing right, all lying on the same invisible floor. Drawing 1: lying in a loaf, front paws tucked under, head up, normal open eyes. Drawing 2: same loaf, head lower, sleepy half-closed eyes: the upper half of each eye is covered by a flat dark lid. Drawing 3: asleep, curled up in a round ball, head resting on the paws, tail wrapped around the body, eyes closed as two gentle glowing downward arcs. Drawing 4: exactly the same sleeping pose as drawing 3 but the belly slightly more inflated, breathing in."
+  },
+  "face_a": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4",
+      "face"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawing 1: BLINK, both eyes closed as two short flat glowing lines. Drawing 2: HAPPY, both eyes closed as two glowing upward arcs like ^ ^, a tiny glowing w-shaped cat smile, ears relaxed outward. Drawing 3: SURPRISED, eyes much larger and round, ears straight up, a tiny round open mouth. Drawing 4: CURIOUS, head tilted about 15 degrees to one side, one ear up and one ear bent, eyes slightly larger."
+  },
+  "face_b": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4",
+      "face"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawing 1: SLEEPY, eyes half closed: the upper half of each eye is covered by a flat dark lid, ears drooping sideways. Drawing 2: YAWN, eyes squeezed shut as two arcs, mouth wide open showing a small peach tongue, head tipped slightly back. Drawing 3: DIZZY, eyes drawn as small glowing spirals, ears uneven. Drawing 4: GRUMPY, ears flattened back sideways, eyes narrowed by slanted upper lids, a tiny glowing frown."
+  },
+  "run_down8": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet8"
+    ],
+    "refs": [
+      "run_down_neon.png"
+    ],
+    "aspect": "8:1",
+    "background": "transparent",
+    "prompt": "An 8-frame looping RUN cycle seen from the FRONT, the cat running straight toward the viewer, both eyes visible. Two-beat bouncy run, legs clearly different in every frame. 1: the front paw on the LEFT side of the picture just touches the ground reaching out, the front paw on the RIGHT side of the picture lifted high. 2: the front paw on the LEFT side of the picture carries the weight, body at its lowest, the front paw on the RIGHT side of the picture folded close to the body. 3: the front paw on the LEFT side of the picture pushes off behind, the front paw on the RIGHT side of the picture swinging forward, body rising. 4: airborne, all paws off the ground, highest position. 5: the front paw on the RIGHT side of the picture just touches the ground reaching out, the front paw on the LEFT side of the picture lifted high. 6: the front paw on the RIGHT side of the picture carries the weight, body at its lowest, the front paw on the LEFT side of the picture folded close to the body. 7: the front paw on the RIGHT side of the picture pushes off behind, the front paw on the LEFT side of the picture swinging forward, body rising. 8: airborne, all paws off the ground, highest position. The tail sways smoothly from side to side over the eight frames. The head keeps exactly the same size, shape and upright angle in all frames and only bobs up and down a little."
+  },
+  "run_up8": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet8"
+    ],
+    "refs": [
+      "run_up_neon.png"
+    ],
+    "aspect": "8:1",
+    "background": "transparent",
+    "prompt": "An 8-frame looping RUN cycle seen from directly BEHIND, the cat running straight away from the viewer: no face, no eyes, no inner ears, dark backs of the ears, paw pads visible on lifted hind paws. Two-beat bouncy run, legs clearly different in every frame. 1: the hind paw on the LEFT side of the picture just touches the ground reaching out, the hind paw on the RIGHT side of the picture lifted high. 2: the hind paw on the LEFT side of the picture carries the weight, body at its lowest, the hind paw on the RIGHT side of the picture folded close to the body. 3: the hind paw on the LEFT side of the picture pushes off behind, the hind paw on the RIGHT side of the picture swinging forward, body rising. 4: airborne, all paws off the ground, highest position. 5: the hind paw on the RIGHT side of the picture just touches the ground reaching out, the hind paw on the LEFT side of the picture lifted high. 6: the hind paw on the RIGHT side of the picture carries the weight, body at its lowest, the hind paw on the LEFT side of the picture folded close to the body. 7: the hind paw on the RIGHT side of the picture pushes off behind, the hind paw on the LEFT side of the picture swinging forward, body rising. 8: airborne, all paws off the ground, highest position. The tail sways smoothly from side to side over the eight frames. The head keeps exactly the same size, shape and upright angle in all frames and only bobs up and down a little."
+  },
+  "scoot": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "A funny 4-frame looping animation of the cat SCOOTING: dragging its bottom along the floor, the way real cats and dogs do. Side view facing right, moving to the right. In all four drawings the cat sits upright with its round bottom pressed flat on the floor, both hind legs stretched out forward and lifted off the floor with the paw pads visible, tail lifted up and out of the way behind it, and the two straight front legs are planted on the floor in front, pulling the body forward. Drawing 1: front paws reach far forward, body leaning back. Drawing 2: front paws planted, arms bent, starting to pull. Drawing 3: body has slid forward up to the paws, chest over the paws, arms straight. Drawing 4: one front paw lifted and stepping forward again. Expression: relieved and shameless, eyes half closed in bliss in drawings 1 and 2, eyes closed as two glowing upward arcs in drawings 3 and 4. The head keeps the same size. Do not draw anything on the floor: no trail, no dirt."
+  },
+  "squat": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Three-quarter side view facing right, all standing on the same invisible floor. Drawings 1 and 2: the cat SQUATS low like in a litter box, back hunched into a round arch, hind legs bent wide, bottom just above the floor, front paws close together, tail raised stiffly up, concentrating hard. Drawing 1: eyes squeezed shut like > < drawn as glowing lines. Drawing 2: exactly the same pose but the body slightly lower and more tense, eyes open as narrow slits, looking straight ahead. Drawing 3: the cat sits on the floor facing right and turns its head back over its shoulder to look at the floor behind it on the left, embarrassed, eyes open and looking down to the left, ears drooping sideways. Drawing 4: same sitting pose as drawing 3, the head turned to look away up to the right as if nothing happened, eyes half closed, innocent. Do not draw anything on the floor."
+  },
+  "pat_side": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "The cat SITS facing right, three-quarter side view, looking intently at a spot on its right, eyes wide open and playful, tail up. It slaps at that spot with ONE front paw. The cat has exactly two front legs and two hind legs: when one front leg is in the air, only ONE front leg stands on the floor. Drawing 1: the front leg CLOSER TO THE VIEWER is lifted high: it starts at the shoulder in the middle of the chest, is drawn fully IN FRONT of the body and the chin and covers part of the cheek, elbow bent, paw above eye level, paw pads visible. Drawing 2: this same closer leg comes down in a big slap and is stretched far forward and DOWNWARD to the right, drawn in front of the chest, long and thick, paw near the floor. Drawing 3: the front leg FARTHER FROM THE VIEWER is lifted high: it comes out from BEHIND the face on the right side, partly hidden by the head, straight up in front of the nose, back of the paw visible. Drawing 4: this same farther leg is stretched far forward and UPWARD to the right at eye level, partly hidden behind the chin, thinner. Image 3 shows how the sitting cat looks. Do not draw a mouse cursor, a hand or any other object. No motion lines."
+  },
+  "pat_down": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Front view, the cat sits facing the viewer and looks down at a spot on the floor right in front of it, eyes wide open and playful, looking downward. It slaps the floor in front with one front paw. Drawing 1: the paw on the LEFT side of the picture is raised high beside the cheek, paw pads visible. Drawing 2: the same left-side paw is stretched straight down and forward toward the viewer, slapping the floor below the body, the paw looks slightly bigger because it is closer. Drawing 3: the paw on the RIGHT side of the picture is raised high beside the cheek. Drawing 4: the same right-side paw is stretched straight down and forward, slapping the floor below the body. Image 3 shows how the sitting cat looks. Do not draw a mouse cursor, a hand or any other object. No motion lines."
+  },
+  "pat_up": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Front view, the cat stands up on its two hind legs, body stretched tall, looking up at a spot above its head, chin raised, eyes wide open and looking upward. It reaches up with one front paw, the other front paw hangs in front of the chest. Drawing 1: the front leg on the LEFT side of the picture is half raised beside the ear. Drawing 2: the same left-side front leg is stretched straight up as high as possible above the head, paw open, paw pads visible. Drawing 3: the front leg on the RIGHT side of the picture is half raised beside the ear. Drawing 4: the same right-side front leg is stretched straight up as high as possible above the head. Image 3 shows how the sitting cat looks. Do not draw a mouse cursor, a hand or any other object. No motion lines."
+  },
+  "turn": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet2"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "16:9",
+    "background": "transparent",
+    "prompt": "The same calmly SITTING cat of Image 3, same size, shown from behind. Left drawing: seen straight from the BACK: no face, no eyes, dark backs of both ears without inner ear color, round back and rump on the floor, the tail lying on the floor curling to the right side. Right drawing: seen from the rear three-quarter, turned away to the right: mostly the back of the head and the back, a small part of the right cheek with whiskers at the right edge, NO eyes visible, dark backs of the ears, tail on the left. Image 3 shows how the sitting cat looks. Do not draw a mouse cursor, a hand or any other object. No motion lines."
+  },
+  "pet": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawings 1 and 2: the cat sits facing right in three-quarter view and enjoys being petted: head pushed up and tilted, eyes happily closed as two glowing upward arcs, a tiny glowing w-shaped smile, ears relaxed sideways, chest puffed. Drawing 2 is the same pose with the head tilted a little more to the other side. Drawings 3 and 4: the cat has ROLLED OVER and lies on its BACK on the floor, belly up, the head on the right side seen upside-down-sideways with happily closed eyes, all four short legs in the air with paw pads visible, tail lying on the floor to the left. Drawing 4 is the same as drawing 3 but the four legs are wriggling in different positions. Image 3 shows how the sitting cat looks. Do not draw a mouse cursor, a hand or any other object. No motion lines."
+  },
+  "pounce": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Side view facing right, a hunting kitten. Drawing 1: play-bow stalking crouch, chest and front legs flat on the floor, rump raised high, tail straight up, eyes very wide and round, fixed on a target on the right. Drawing 2: exactly the same crouch but the rump and the tail are swayed to the other side, wiggling before the jump. Drawing 3: leaping forward to the right through the air, body stretched long, BOTH front paws reaching forward side by side with claws-free open paws and paw pads visible, hind legs stretched back. Drawing 4: landed on the target: both front paws pressed together flat on the floor in front, chest low, rump up, eyes happy and proud. Image 3 shows how the sitting cat looks. Do not draw a mouse cursor, a hand or any other object. No motion lines."
+  },
+  "arch": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "A lazy cat STRETCHING after a nap, side view facing right, all standing on the same invisible floor, four feet close together. Drawing 1: just got up, back starting to round upward, head low, eyes sleepily half closed. Drawing 2: the classic arched-back stretch at its highest: the back is pushed up into a tall round upside-down U shape, legs straight and stiff on tiptoe, head tucked down, tail curled over, eyes squeezed shut with pleasure as two glowing arcs. Drawing 3: the opposite stretch: both front legs reach far forward flat on the floor, chest low, rump raised high, back curved down, mouth open in a big yawn showing a small peach tongue, eyes closed. Drawing 4: standing relaxed on four legs, satisfied, eyes closed as two happy upward arcs, tail up. Image 3 shows how the sitting cat looks. No motion lines."
+  },
+  "dash": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Two comic running tricks. Drawings 1 and 2: EMERGENCY BRAKE while running fast: the body leans far back, both front legs are stiff and stretched forward digging into the floor, hind legs bent under the body, rump low, ears blown backward, tail straight up, eyes very wide. Drawing 2 is lower and more stretched than drawing 1, nearly sitting. Drawings 3 and 4: BASEBALL SLIDE: the cat slides on its rump and one hip toward the right, hind legs stretched out forward to the right with paw pads visible, body leaning back to the left, one front paw waving up, cheeky confident face. Drawing 3 eyes open, drawing 4 eyes closed as two happy upward arcs and lying a bit flatter. Side view, everything moves to the right, same invisible floor. No motion lines, no dust, no stars, no other objects."
+  },
+  "trip": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "The cat runs, trips over its own paws and falls, funny and harmless. Drawing 1: stumbling, front legs crossed and tangled, body tipping forward, hind legs still running, eyes very wide. Drawing 2: falling forward through the air, head down first, all four legs spread out. Drawing 3: belly flop: lying completely flat on its belly on the floor like a rug, all four legs splayed out, chin on the floor, rump slightly up, eyes squeezed shut like > <. Drawing 4: still lying flat on its belly in the same place, head lifted a little, both eyes drawn as small glowing spirals, ears uneven. Side view, everything moves to the right, same invisible floor. No motion lines, no dust, no stars, no other objects."
+  },
+  "ball": {
+    "common": [
+      "cat",
+      "style2",
+      "neon"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "1:1",
+    "background": "transparent",
+    "prompt": "Draw exactly ONE cat, centered, about 60% of the image height. The cat has curled itself into a perfect round BALL for rolling like a wheel: the outline is almost a circle, the head is tucked in and seen from the side with one happily closed eye as a glowing arc, the back forms the circle, the four paws are tucked to the belly with a little of the paw pads visible, the tail wraps around the outside following the circle. No motion lines, no other objects."
+  },
+  "lick": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "The cat SITS facing right in three-quarter view and grooms itself. Drawing 1: licking its lips after a treat: small open smiling mouth, the tongue curls UP over the upper lip toward the nose, eyes open and bright. Drawing 2: same pose, the tongue now licks the corner of the mouth to the right, eyes happily closed as two glowing upward arcs. Drawing 3: licking its paw: one front paw is raised to the mouth, the tongue touches the paw, eyes half closed and content, the other front paw stands on the floor. Drawing 4: washing its face: the same raised front paw rubs over the cheek and the ear beside the eye, head tilted into the paw, eyes closed, mouth closed. The tongue is small, soft peach-pink with a thin glowing outline. Image 3 shows how the sitting cat looks. All on the same invisible floor, all the same head size. No motion lines, no other objects."
+  },
+  "groom": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "The cat grooms itself, funny and typical for real cats. Drawing 1: licking its LEG: the cat sits on its rump, one hind leg stretched straight up into the air beside its head with the paw pads visible, body curled forward, head bent down to the thigh of that raised leg, tongue out licking the fur, eyes closed. Drawing 2: exactly the same pose with the raised leg, the head moved a little higher along the leg, tongue out again, eyes half closed. Drawing 3: SCRATCHING its back: the cat sits facing right, leaning to one side, one hind leg bent up and reaching back over its shoulder to scratch the back of the neck and the upper back, head tilted, one eye squeezed shut, blissful. Drawing 4: exactly the same scratching pose, the scratching hind paw a little lower on the back, both eyes squeezed shut as two glowing arcs. The tongue is small, soft peach-pink with a thin glowing outline. Image 3 shows how the sitting cat looks. All on the same invisible floor, all the same head size. No motion lines, no other objects."
+  },
+  "hot": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "The cat is terribly HOT. Drawing 1: sitting facing right in three-quarter view, panting: mouth open, peach tongue hanging out long, eyes half closed and tired, ears drooping sideways, two small light-blue glowing sweat drops on the forehead. Drawing 2: same pose, tongue a little shorter and chest puffed as if breathing in, the sweat drops slid lower. Drawing 3: melted: lying completely flat on its belly like a puddle, all four legs spread out, chin on the floor, tongue hanging out on the floor, eyes closed exhausted, two light-blue sweat drops. Drawing 4: cooled down and relieved: standing on four legs shaking its body dry, head tilted, eyes happily closed, fur slightly fluffed up, no sweat drops. Image 3 shows how the sitting cat looks. All on the same invisible floor, same head size. Sweat drops are allowed ONLY where stated; otherwise no symbols, no objects, no motion lines."
+  },
+  "full": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "The cat is overstuffed or tired. Drawing 1: overeaten: sitting facing right, body blown up into a huge round ball-shaped belly, much wider than the head, tiny paws resting on the belly, cheeks round, eyes half closed. Drawing 2: same round cat rolled slightly backward, belly even rounder, eyes closed as two glowing arcs, a tiny burp mouth. Drawing 3: weak, battery empty: sitting slumped forward, head hanging low, ears hanging down on both sides, eyes nearly closed, tail limp flat on the floor. Drawing 4: suddenly full of energy: standing tall with chest out, tail straight up, ears up, eyes big, round and sparkling, tiny confident smile. Image 3 shows how the sitting cat looks. All on the same invisible floor, same head size. Sweat drops are allowed ONLY where stated; otherwise no symbols, no objects, no motion lines."
+  },
+  "anime_a": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawing 1: ADORING HEAD TILT: sitting, front view, head tilted strongly to the left, ears up, eyes HUGE and round, about twice the normal size, each eye filled with the orange-yellow-green gradient and one big white four-pointed star highlight plus a small round one, tiny open happy mouth. Drawing 2: same pose, head tilted strongly to the right instead, the star highlights a little bigger. Drawing 3: SHY, covering its face: sitting, front view, BOTH front paws pressed over both eyes, soft pink glowing blush on both cheeks, ears folded down, tiny wavy embarrassed mouth. Drawing 4: same shy pose, one paw lowered a little so that ONE eye peeks out over the paw, blush stronger. Classic Japanese anime expression language, exaggerated but simple, readable at very small size. Image 3 shows how the sitting cat looks. Same head size in all drawings, same invisible floor. No text, no background, no motion lines, no floating symbols."
+  },
+  "anime_b": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawing 1: STARTLED JUMP: side view facing right, the cat shoots up into the air, back arched, all four legs stiff and spread, ALL fur standing on end in sharp spikes around the whole outline, tail thick and bristled like a bottle brush pointing up, eyes huge white-rimmed circles with tiny pupils-like dots of orange, mouth open. Drawing 2: landed on tiptoe in the same direction, still completely bristled with the thick brush tail, back arched, eyes huge and round, trembling. Drawing 3: TEARY PUPPY EYES: sitting small and hunched, front view, looking up, ears drooping, eyes HUGE, round and watery with wobbling white highlights and a shimmering light-blue tear line at the lower edge of each eye, tiny trembling mouth, front paws held together in front of the chest. Drawing 4: same pose, one light-blue glowing tear drop hangs at the corner of each eye. Classic Japanese anime expression language, exaggerated but simple, readable at very small size. Image 3 shows how the sitting cat looks. Same head size in all drawings, same invisible floor. No text, no background, no motion lines, no floating symbols."
+  },
+  "anime_c": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawing 1: DISDAINFUL STARE (jitome): sitting, front view, completely flat unimpressed face, the upper half of both eyes cut off by straight horizontal lids, the visible lower half looking sideways to the right, tiny straight mouth line, one ear bent. Drawing 2: same, eyes looking sideways to the left, the other ear bent. Drawing 3: TSUNDERE HMPH: sitting with the body turned away to the left in rear three-quarter view, chin raised proudly, head turned away, the one visible eye closed as a short arc, pink blush on the visible cheek, tail lifted ready to slap the floor. Drawing 4: same turned-away body, but the head turned slightly back toward the viewer so that one half-open eye secretly peeks back over the shoulder, blush, tail flat on the floor. Classic Japanese anime expression language, exaggerated but simple, readable at very small size. Image 3 shows how the sitting cat looks. Same head size in all drawings, same invisible floor. No text, no background, no motion lines, no floating symbols."
+  },
+  "anime_d": {
+    "common": [
+      "cat",
+      "style2",
+      "neon",
+      "sheet4"
+    ],
+    "refs": [
+      "run_side_neon.png",
+      "sit2_neon.png"
+    ],
+    "aspect": "4:1",
+    "background": "transparent",
+    "prompt": "Drawing 1: LOOKING BACK, first beat: the cat stands on four legs seen from behind in rear three-quarter view, walking away to the right, no face visible, tail up in an elegant S curve. Drawing 2: LOOKING BACK, second beat: exactly the same standing body from behind, but the head is turned back over the shoulder toward the viewer, both eyes visible, soft gentle eyes with a white highlight, faint smile, the classic anime over-the-shoulder glance. Drawing 3: BEGGING FOR A HUG: the cat lies on its side and back on the floor, belly toward the viewer, head on the right, both front paws stretched out toward the viewer with open paws and visible paw pads, eyes big and sparkling, blush, happy open mouth. Drawing 4: rolled over to the other side: same cat lying on its back mirrored a little, legs in the air and curled, eyes closed as two happy upward arcs, blush. Classic Japanese anime expression language, exaggerated but simple, readable at very small size. Image 3 shows how the sitting cat looks. Same head size in all drawings, same invisible floor. No text, no background, no motion lines, no floating symbols."
+  }
+}
