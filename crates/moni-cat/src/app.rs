@@ -52,6 +52,7 @@ use moni_core::follow::{Follower, Monitor, clamp_to_desktop, monitor_at};
 use moni_core::geometry::{RectI32, scale_dip};
 use moni_core::manners::{Manners, Signs};
 use moni_core::play::{Move, Play, Scene, Touch};
+use moni_core::skin::Skin;
 use moni_core::sprite::{Canvas, Pose};
 use moni_core::stage::{Shot, Stage};
 use moni_core::system::Reader;
@@ -96,6 +97,7 @@ pub struct App {
     pub follower: Follower,
     pub monitors: Vec<Monitor>,
     pub follow_on: bool,
+    skin: Skin,
     speed: u32,
     gesture: Gesture,
     canvas: Canvas,
@@ -146,10 +148,15 @@ pub struct Input {
 }
 
 impl App {
-    fn new(hwnd: HWND, instance: HINSTANCE, self_test: Option<Suite>) -> Result<Self, String> {
+    fn new(
+        hwnd: HWND,
+        instance: HINSTANCE,
+        self_test: Option<Suite>,
+        skin: Skin,
+    ) -> Result<Self, String> {
         let monitors = list_monitors();
         let start = perch(&monitors, DEFAULT_SIZE);
-        let tray = TrayIcon::install(hwnd).ok();
+        let tray = TrayIcon::install(hwnd, skin).ok();
         let now = Instant::now();
         Ok(Self {
             hwnd,
@@ -162,6 +169,7 @@ impl App {
             self_test: self_test.map(|suite| SelfTest::new(suite, &monitors)),
             monitors,
             follow_on: true,
+            skin,
             speed: DEFAULT_SPEED,
             gesture: Gesture::None,
             canvas: Canvas::default(),
@@ -555,6 +563,7 @@ impl App {
 
     fn present(&mut self) {
         let pose = Pose::new(
+            self.skin,
             self.follower.size_px().round() as u32,
             &self.stage,
             self.brain.lift() + self.play.lift(),
@@ -622,6 +631,7 @@ impl App {
                 at,
                 MenuState {
                     follow: self.follow_on,
+                    skin: self.skin,
                     size: self.follower.size_dip as u32,
                     speed: self.speed,
                     play: self.play_on,
@@ -637,6 +647,12 @@ impl App {
             MenuAction::Follow(on) => {
                 self.follow_on = on;
                 self.follower.place(self.follower.center, &self.monitors);
+            }
+            MenuAction::Skin(skin) => {
+                self.skin = skin;
+                if let Some(tray) = &mut self.tray {
+                    tray.set_skin(skin);
+                }
             }
             MenuAction::Size(v) if SIZES.iter().any(|s| s.0 == v) => {
                 // 脚底不动，往上长。
@@ -894,7 +910,7 @@ impl Drop for SingleInstance {
 }
 
 /// 运行到退出。自检模式返回是否全部通过。
-pub fn run(self_test: Option<Suite>) -> Result<bool, String> {
+pub fn run(self_test: Option<Suite>, skin: Skin) -> Result<bool, String> {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let Some(_instance) = SingleInstance::acquire()? else {
         eprintln!("{}", text().already_running);
@@ -932,7 +948,7 @@ pub fn run(self_test: Option<Suite>) -> Result<bool, String> {
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-    let app = Box::new(RefCell::new(App::new(hwnd, instance, self_test)?));
+    let app = Box::new(RefCell::new(App::new(hwnd, instance, self_test, skin)?));
     if let Err(err) = mouse::listen(hwnd, instance) {
         // 收不到按键和滚轮，其他功能照常。
         eprintln!("{}: {err}", text().mouse_off);

@@ -27,6 +27,7 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::CADisplayLink;
 
+use moni_core::skin::Skin;
 use moni_core::system::Reader;
 use moni_core::text::{self, Lang, text};
 use moni_core::vitals::Reading;
@@ -50,6 +51,8 @@ thread_local! {
     /// 回调都在主线程上，从这里找到程序状态。它一直留到进程结束。
     static APP: Cell<Option<&'static RefCell<App>>> = const { Cell::new(None) };
     static SELF_TEST: Cell<bool> = const { Cell::new(false) };
+    /// 启动时的角色。
+    static SKIN: Cell<Skin> = const { Cell::new(Skin::Cat) };
 }
 
 /// 借用程序状态。正借用着又收到回调时返回 `None`。
@@ -119,6 +122,12 @@ define_class!(
                         app.menu.refresh(&app.pet.options);
                     });
                 }
+                Some(Action::Skin(skin)) => {
+                    with_app(|app| {
+                        app.pet.act(Action::Skin(skin));
+                        app.menu.set_skin(self.mtm(), skin);
+                    });
+                }
                 Some(action) => {
                     with_app(|app| app.pet.act(action));
                 }
@@ -182,13 +191,15 @@ impl App {
             (link, alarm)
         };
         let now = Instant::now();
+        let mut pet = Pet::new(screens, seed());
+        pet.options.skin = SKIN.get();
         Self {
             mtm,
-            pet: Pet::new(screens, seed()),
+            pet,
             flip,
             cat,
             smear: Overlay::create(mtm),
-            menu: Menu::install(mtm, delegate),
+            menu: Menu::install(mtm, delegate, SKIN.get()),
             menu_open: false,
             link,
             alarm,
@@ -451,7 +462,7 @@ pub fn system_lang() -> Lang {
 }
 
 /// 运行到退出。自检跑完直接结束进程，退出码 0 表示全部通过。
-pub fn run(self_test: bool) -> Result<(), String> {
+pub fn run(self_test: bool, skin: Skin) -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("必须在主线程上启动")?;
     let Some(_lock) = single_instance()? else {
         if self_test {
@@ -461,6 +472,7 @@ pub fn run(self_test: bool) -> Result<(), String> {
         return Ok(());
     };
     SELF_TEST.set(self_test);
+    SKIN.set(skin);
     let app = NSApplication::sharedApplication(mtm);
     // 不占程序坞，也不会变成当前程序。
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);

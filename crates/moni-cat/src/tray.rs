@@ -15,6 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use moni_core::skin::Skin;
+
 use crate::WM_APP_TRAY_ICON;
 
 const TRAY_ICON_ID: u32 = 0x4D4E_5031;
@@ -30,8 +32,8 @@ pub struct TrayIcon {
 }
 
 impl TrayIcon {
-    pub fn install(hwnd: HWND) -> Result<Self, String> {
-        let hicon = create_cat_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16))
+    pub fn install(hwnd: HWND, skin: Skin) -> Result<Self, String> {
+        let hicon = create_icon(skin, unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16))
             .ok_or_else(|| "failed to create tray HICON".to_owned())?;
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let mut tray = Self {
@@ -51,6 +53,24 @@ impl TrayIcon {
     pub fn reinstall_after_explorer_restart(&mut self) {
         self.added = false;
         let _ = self.add_to_shell();
+    }
+
+    /// 换成这个角色的图标；做不出来就留着原来的。
+    pub fn set_skin(&mut self, skin: Skin) {
+        let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let Some(hicon) = create_icon(skin, side) else {
+            eprintln!("{}", moni_core::text::text().icon_failed);
+            return;
+        };
+        let old = std::mem::replace(&mut self.hicon, hicon);
+        if self.added && !self.hwnd.is_invalid() {
+            let mut nid = self.build_nid();
+            nid.uFlags = NIF_ICON;
+            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
+        }
+        if !old.is_invalid() {
+            let _ = unsafe { DestroyIcon(old) };
+        }
     }
 
     /// 切换语言后更新托盘图标悬停提示。
@@ -130,9 +150,8 @@ fn bitmap_info(side: i32) -> BITMAPINFO {
 }
 
 /// 按系统要的尺寸从大图缩小，不让系统再缩一次。
-fn create_cat_icon(side: i32) -> Option<HICON> {
-    let image =
-        moni_core::sprite::icon(moni_core::sprite::TRAY_PNG, usize::try_from(side).ok()?).ok()?;
+fn create_icon(skin: Skin, side: i32) -> Option<HICON> {
+    let image = moni_core::sprite::icon(skin.tray_png(), usize::try_from(side).ok()?).ok()?;
     let info = bitmap_info(side);
     let mut raw_bits = std::ptr::null_mut();
     let color_bmp =
@@ -180,7 +199,7 @@ mod tests {
     #[test]
     fn windows_draws_the_icon_with_eyes_ears_and_clear_corners() {
         for side in [16, 20, 24, 32, 48] {
-            let icon = create_cat_icon(side).unwrap();
+            let icon = create_icon(Skin::Cat, side).unwrap();
             let colors = unsafe {
                 let dc = CreateCompatibleDC(None);
                 let info = bitmap_info(side);

@@ -11,7 +11,8 @@ use objc2_core_foundation::CGSize;
 use objc2_core_graphics::CGImageAlphaInfo;
 use objc2_foundation::{NSString, ns_string};
 
-use moni_core::sprite::{TRAY_PNG, icon};
+use moni_core::skin::Skin;
+use moni_core::sprite::icon;
 use moni_core::text::text;
 
 use super::Delegate;
@@ -34,34 +35,41 @@ pub struct Menu {
 }
 
 impl Menu {
-    pub fn install(mtm: MainThreadMarker, delegate: &Delegate) -> Self {
+    pub fn install(mtm: MainThreadMarker, delegate: &Delegate, skin: Skin) -> Self {
         let root = empty(mtm);
         root.setDelegate(Some(ProtocolObject::from_ref(delegate)));
 
         let status = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
-        let mut has_icon = false;
-        if let Some(button) = status.button(mtm) {
-            match status_image() {
-                Ok(image) => {
-                    button.setImage(Some(&image));
-                    has_icon = true;
-                }
-                // 没有图标也得留个能点的地方。
-                Err(err) => {
-                    eprintln!("{}: {err}", text().icon_failed);
-                    button.setTitle(&NSString::from_str(text().short_name));
-                }
-            }
-        }
         status.setMenu(Some(&root));
         let mut menu = Self {
             root,
             items: Vec::new(),
             status,
-            has_icon,
+            has_icon: false,
         };
+        menu.set_skin(mtm, skin);
         menu.rebuild(mtm, delegate);
         menu
+    }
+
+    /// 菜单栏图标换成这个角色的。
+    pub fn set_skin(&mut self, mtm: MainThreadMarker, skin: Skin) {
+        let Some(button) = self.status.button(mtm) else {
+            return;
+        };
+        match status_image(skin) {
+            Ok(image) => {
+                button.setImage(Some(&image));
+                self.has_icon = true;
+            }
+            // 没有图标也得留个能点的地方；换角色失败时原来的图标还在。
+            Err(err) => {
+                eprintln!("{}: {err}", text().icon_failed);
+                if !self.has_icon {
+                    button.setTitle(&NSString::from_str(text().short_name));
+                }
+            }
+        }
     }
 
     /// 按当前语言重建菜单项，并刷新菜单栏提示。
@@ -154,11 +162,11 @@ fn plain(mtm: MainThreadMarker, label: &str) -> Retained<NSMenuItem> {
     }
 }
 
-fn status_image() -> Result<Retained<NSImage>, String> {
+fn status_image(skin: Skin) -> Result<Retained<NSImage>, String> {
     let image = Image {
         width: ICON_PIXELS,
         height: ICON_PIXELS,
-        bgra: icon(TRAY_PNG, ICON_PIXELS as usize)?,
+        bgra: icon(skin.tray_png(), ICON_PIXELS as usize)?,
     };
     let image = cg_image(&image, CGImageAlphaInfo::First)?;
     Ok(NSImage::initWithCGImage_size(

@@ -35,6 +35,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::WM_APP_MENU_ACTION;
 use moni_core::geometry::{RectI32, scale_dip, unpack_signed_point};
+use moni_core::skin::Skin;
 use moni_core::text::{self, Lang, Text};
 
 /// Logical width of the dark-glass context menu in DIP.
@@ -51,7 +52,7 @@ const MENU_DISMISS_POLL_MS: u32 = 25;
 /// 只为这一个常量打开 `Win32_UI_Controls` 不划算，编译要多花不少。
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-/// 猫身大小档位（DIP）。
+/// 大小档位（DIP）。
 pub const SIZES: [(u32, &str); 4] = [(56, "56"), (80, "80"), (112, "112"), (144, "144")];
 /// 奔跑速度档位（最高速度，DIP/秒）。
 pub const SPEEDS: [u32; 3] = [500, 900, 1400];
@@ -59,6 +60,7 @@ pub const SPEEDS: [u32; 3] = [500, 900, 1400];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuAction {
     Follow(bool),
+    Skin(Skin),
     Size(u32),
     Speed(u32),
     Play(bool),
@@ -83,6 +85,7 @@ impl MenuAction {
             Self::Play(on) => 0x4_0000 + on as usize,
             Self::Mood(on) => 0x5_0000 + on as usize,
             Self::Lang(l) => 0x6_0000 + l.to_code() as usize,
+            Self::Skin(s) => 0x7_0000 + s.to_code() as usize,
         }
     }
 
@@ -102,6 +105,10 @@ impl MenuAction {
                 Some(lang) => Some(Self::Lang(lang)),
                 None => None,
             },
+            (7, code) => match Skin::from_code(code) {
+                Some(skin) => Some(Self::Skin(skin)),
+                None => None,
+            },
             _ => None,
         }
     }
@@ -110,6 +117,7 @@ impl MenuAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MenuState {
     pub follow: bool,
+    pub skin: Skin,
     pub size: u32,
     pub speed: u32,
     pub play: bool,
@@ -217,6 +225,9 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
     header(&mut out, &mut y, t.ctrl_hint);
     divider(&mut out, &mut y);
 
+    header(&mut out, &mut y, t.skin);
+    let skins = Skin::ALL.map(|s| (MenuAction::Skin(s), s.label(t), state.skin == s));
+    pills(&mut out, &mut y, &skins);
     header(&mut out, &mut y, t.size);
     let sizes = SIZES.map(|(v, label)| (MenuAction::Size(v), label, state.size == v));
     pills(&mut out, &mut y, &sizes);
@@ -791,6 +802,7 @@ impl ContextMenuPopup {
         let layout = build_menu_layout(
             &MenuState {
                 follow: true,
+                skin: Skin::default(),
                 size: 80,
                 speed: 900,
                 play: true,
@@ -1180,6 +1192,7 @@ mod tests {
 
     const STATE: MenuState = MenuState {
         follow: true,
+        skin: Skin::Cat,
         size: 80,
         speed: 900,
         play: true,
@@ -1239,7 +1252,7 @@ mod tests {
         let layout = build_menu_layout(&STATE, Lang::Zh.text());
         assert_eq!(
             layout.items.len(),
-            2 + SIZES.len() + SPEEDS.len() + 4 + Lang::ALL.len() + 4
+            2 + Skin::ALL.len() + SIZES.len() + SPEEDS.len() + 4 + Lang::ALL.len() + 4
         );
         for item in &layout.items {
             let r = item.rect_dip;
@@ -1264,7 +1277,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(selected, 6);
+        assert_eq!(selected, 7);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-export MACOSX_DEPLOYMENT_TARGET=26.0
+# 发布版面向 macOS 26；给旧系统自己打包时可以在外面改低。
+export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-26.0}
 target=aarch64-apple-darwin
 version=$(cargo pkgid -p moni-cat-mac | sed 's/.*[#@]//')
 app=target/MoniCat.app

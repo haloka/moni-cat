@@ -25,6 +25,8 @@ use std::process::ExitCode;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 #[cfg(windows)]
+use moni_core::skin;
+#[cfg(windows)]
 use moni_core::text::{self, Lang};
 
 #[cfg(windows)]
@@ -42,9 +44,10 @@ pub const WM_APP_TOUCH: u32 = WM_APP + 5;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(args) = text::start(&args, system_lang()) else {
+    let Some((skin, args)) = text::start(&args, system_lang()).and_then(|args| skin::start(&args))
+    else {
         eprintln!(
-            "{}: moni-cat [--lang zh | en | ja] [--self-test [play | mood]]",
+            "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog] [--self-test [play | mood]]",
             text::text().usage
         );
         return ExitCode::from(2);
@@ -57,13 +60,13 @@ fn main() -> ExitCode {
         ["--self-test", "mood"] => Some(Suite::Mood),
         _ => {
             eprintln!(
-                "{}: moni-cat [--lang zh | en | ja] [--self-test [play | mood]]",
+                "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog] [--self-test [play | mood]]",
                 t.usage
             );
             return ExitCode::from(2);
         }
     };
-    match app::run(self_test) {
+    match app::run(self_test, skin) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(err) => {

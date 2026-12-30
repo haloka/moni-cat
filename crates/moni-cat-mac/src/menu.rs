@@ -1,8 +1,9 @@
 //! 菜单内容：项目与 Windows 版 `menu.rs` 一致，文字共用 `moni_core::text`；这里不碰 AppKit。
 
+use moni_core::skin::Skin;
 use moni_core::text::{self, Lang, Text};
 
-/// 猫身大小档位（点）。
+/// 大小档位（点）。
 pub const SIZES: [(u32, &str); 4] = [(56, "56"), (80, "80"), (112, "112"), (144, "144")];
 /// 奔跑速度档位（最高速度，点/秒）。
 pub const SPEEDS: [u32; 3] = [500, 900, 1400];
@@ -10,6 +11,7 @@ pub const SPEEDS: [u32; 3] = [500, 900, 1400];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Follow(bool),
+    Skin(Skin),
     Size(u32),
     Speed(u32),
     Play(bool),
@@ -25,6 +27,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Options {
     pub follow: bool,
+    pub skin: Skin,
     pub size: u32,
     pub speed: u32,
     pub play: bool,
@@ -36,6 +39,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             follow: true,
+            skin: Skin::default(),
             size: 80,
             speed: 900,
             play: true,
@@ -50,6 +54,7 @@ impl Options {
     pub fn is_on(&self, action: Action) -> bool {
         match action {
             Action::Follow(on) => self.follow == on,
+            Action::Skin(skin) => self.skin == skin,
             Action::Size(v) => self.size == v,
             Action::Speed(v) => self.speed == v,
             Action::Play(on) => self.play == on,
@@ -77,6 +82,12 @@ pub fn entries(t: &Text) -> Vec<Entry> {
         Entry::Item(t.chase, Action::Follow(true)),
         Entry::Header(t.ctrl_hint),
         Entry::Separator,
+        Entry::Group(
+            t.skin,
+            Skin::ALL
+                .map(|skin| (skin.label(t), Action::Skin(skin)))
+                .to_vec(),
+        ),
         Entry::Group(
             t.size,
             SIZES.map(|(v, label)| (label, Action::Size(v))).to_vec(),
@@ -127,6 +138,10 @@ mod tests {
                     "stay" => windows.push(t.stay),
                     "chase" => windows.push(t.chase),
                     "ctrl_hint" => windows.push(t.ctrl_hint),
+                    "skin" => {
+                        windows.push(t.skin);
+                        windows.extend(Skin::ALL.map(|s| s.label(t)));
+                    }
                     "size" => {
                         windows.push(t.size);
                         windows.extend(SIZES.map(|s| s.1));

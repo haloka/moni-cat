@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use crate::brain::Frame;
-use crate::frames::frames;
+use crate::skin::Skin;
 use crate::stage::{Shot, Stage};
 
 /// 素材里猫坐着的高度。
@@ -78,8 +78,8 @@ fn spans(first: i32, count: usize, offset: f32, len: usize, k: f32) -> Vec<Vec<(
         .collect()
 }
 
-fn scale_frame(index: usize, size_px: u32) -> Result<Scaled, String> {
-    let (bytes, off_x, off_y) = frames()[index];
+fn scale_frame(skin: Skin, index: usize, size_px: u32) -> Result<Scaled, String> {
+    let (bytes, off_x, off_y) = skin.frames()[index];
     let (sw, sh, src) = decode(bytes)?;
     let k = size_px as f32 / SOURCE_HEIGHT;
     let edge = (size_px as f32 / 110.0).round().max(1.0) as i32;
@@ -173,9 +173,6 @@ fn rim_mask(px: &[[f32; 4]], w: usize, h: usize, edge: i32) -> Vec<f32> {
     sweep(&m, &|a, b, c| (a + 2.0 * b + c) * 0.25)
 }
 
-/// 托盘图标：猫的正脸，由 s2-assets/tools/icon.py 生成。
-pub const TRAY_PNG: &[u8] = include_bytes!("../assets/tray.png");
-
 /// 把正方形 PNG 缩成 `side` 像素的图标，输出非预乘 BGRA（系统图标要这种格式）。
 pub fn icon(png_bytes: &[u8], side: usize) -> Result<Vec<u8>, String> {
     let (w, h, src) = decode(png_bytes)?;
@@ -215,21 +212,22 @@ fn to_u8(v: f32) -> u8 {
 }
 
 /// 一次把所有帧都缩放好，多线程分摊，换大小或跨屏时不卡。
-fn scale_all(size_px: u32) -> Result<Vec<Scaled>, String> {
+fn scale_all(skin: Skin, size_px: u32) -> Result<Vec<Scaled>, String> {
+    let count = skin.frames().len();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
-    let chunk = frames().len().div_ceil(workers);
+    let chunk = count.div_ceil(workers);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..frames().len())
+        let handles: Vec<_> = (0..count)
             .step_by(chunk)
             .map(|from| {
                 scope.spawn(move || {
-                    (from..(from + chunk).min(frames().len()))
-                        .map(|i| scale_frame(i, size_px))
+                    (from..(from + chunk).min(count))
+                        .map(|i| scale_frame(skin, i, size_px))
                         .collect::<Result<Vec<_>, _>>()
                 })
             })
             .collect();
-        let mut all = Vec::with_capacity(frames().len());
+        let mut all = Vec::with_capacity(count);
         for h in handles {
             all.extend(h.join().map_err(|_| "缩放素材的线程崩溃")??);
         }
@@ -240,6 +238,7 @@ fn scale_all(size_px: u32) -> Result<Vec<Scaled>, String> {
 /// 一帧要画的内容；相同就不用重画。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pose {
+    pub skin: Skin,
     pub size_px: u32,
     shot: Shot,
     /// 正在淡出的上一个画面，和新画面占的份额（0～16）。
@@ -255,7 +254,14 @@ pub struct Pose {
 }
 
 impl Pose {
-    pub fn new(size_px: u32, stage: &Stage, lift: f64, breath: f64, stars: Option<f64>) -> Self {
+    pub fn new(
+        skin: Skin,
+        size_px: u32,
+        stage: &Stage,
+        lift: f64,
+        breath: f64,
+        stars: Option<f64>,
+    ) -> Self {
         let size = f64::from(size_px);
         let shot = stage.shot();
         let fading = stage
@@ -264,6 +270,7 @@ impl Pose {
         let moving_eyes = |s: Shot| s.frame.eyes().is_some();
         let level = |v: f64| (v.clamp(-1.0, 1.0) * LEVELS).round() as i8;
         Self {
+            skin,
             size_px,
             shot,
             fading,
@@ -281,6 +288,7 @@ impl Pose {
 
 #[derive(Default)]
 pub struct Canvas {
+    skin: Skin,
     size_px: u32,
     frames: Vec<Scaled>,
     pub side: u32,
@@ -322,9 +330,9 @@ impl Canvas {
     }
 
     pub fn draw(&mut self, pose: Pose) -> Result<(), String> {
-        if self.size_px != pose.size_px || self.frames.is_empty() {
-            self.frames = scale_all(pose.size_px)?;
-            self.size_px = pose.size_px;
+        if (self.skin, self.size_px) != (pose.skin, pose.size_px) || self.frames.is_empty() {
+            self.frames = scale_all(pose.skin, pose.size_px)?;
+            (self.skin, self.size_px) = (pose.skin, pose.size_px);
         }
         self.side = canvas_side(pose.size_px);
         let side = self.side as i32;
@@ -600,8 +608,9 @@ mod tests {
     use super::*;
     use crate::brain::{View, all_frames};
 
-    fn pose(size: u32, frame: Frame, right: bool, lift: f64, breath: f64) -> Pose {
+    fn pose(skin: Skin, size: u32, frame: Frame, right: bool, lift: f64, breath: f64) -> Pose {
         Pose::new(
+            skin,
             size,
             &Stage::new(Shot::new(frame, right)),
             lift,
@@ -610,8 +619,24 @@ mod tests {
         )
     }
 
-    fn draw(c: &mut Canvas, size: u32, frame: Frame, right: bool, lift: f64, breath: f64) {
-        c.draw(pose(size, frame, right, lift, breath)).unwrap();
+    fn draw(
+        c: &mut Canvas,
+        skin: Skin,
+        size: u32,
+        frame: Frame,
+        right: bool,
+        lift: f64,
+        breath: f64,
+    ) {
+        c.draw(pose(skin, size, frame, right, lift, breath))
+            .unwrap();
+    }
+
+    /// 每个角色配每种大小。
+    fn skins<const N: usize>(sizes: [u32; N]) -> impl Iterator<Item = (Skin, u32)> {
+        Skin::ALL
+            .into_iter()
+            .flat_map(move |skin| sizes.map(|size| (skin, size)))
     }
 
     fn rows(c: &Canvas, min: usize) -> (i32, i32) {
@@ -628,11 +653,11 @@ mod tests {
         let all = all_frames();
         assert_eq!(all.len(), EYES_FROM);
         let eyes: Vec<usize> = all.iter().filter_map(|f| f.eyes()).map(|e| e.0).collect();
-        assert_eq!(eyes.len(), frames().len() - EYES_FROM);
-        assert!(
-            eyes.iter()
-                .all(|&i| (EYES_FROM..frames().len()).contains(&i))
-        );
+        for skin in Skin::ALL {
+            let count = skin.frames().len();
+            assert_eq!(eyes.len(), count - EYES_FROM, "{skin:?}");
+            assert!(eyes.iter().all(|i| (EYES_FROM..count).contains(i)));
+        }
         for (i, f) in all.iter().enumerate() {
             assert_eq!(f.index(), i, "{f:?}");
         }
@@ -641,7 +666,7 @@ mod tests {
     #[test]
     fn no_frame_is_cut_off_by_the_canvas() {
         let mut c = Canvas::default();
-        for size in [56, 80, 120] {
+        for (skin, size) in skins([56, 80, 120]) {
             for frame in all_frames() {
                 let lift = match frame {
                     Frame::Jump(1 | 2) => 0.42,
@@ -654,6 +679,7 @@ mod tests {
                 for right in [true, false] {
                     draw(
                         &mut c,
+                        skin,
                         size,
                         frame,
                         right,
@@ -664,11 +690,11 @@ mod tests {
                     for i in 0..side {
                         for (x, y) in [(i, 0), (i, side - 1), (0, i), (side - 1, i)] {
                             let a = c.bgra[(y * side + x) * 4 + 3];
-                            assert_eq!(a, 0, "{frame:?} {size} right={right} ({x},{y})");
+                            assert_eq!(a, 0, "{skin:?} {frame:?} {size} right={right} ({x},{y})");
                         }
                     }
                     let ok = |p: &[u8]| p[..3].iter().all(|v| *v <= p[3]);
-                    assert!(c.bgra.chunks_exact(4).all(ok), "{frame:?} {size}");
+                    assert!(c.bgra.chunks_exact(4).all(ok), "{skin:?} {frame:?} {size}");
                 }
             }
         }
@@ -677,21 +703,36 @@ mod tests {
     #[test]
     fn sitting_cat_has_the_requested_height_and_stands_on_the_ground() {
         let mut c = Canvas::default();
-        for size in [56, 80, 120, 216] {
+        for (skin, size) in skins([56, 80, 120, 216]) {
             for view in [View::Front, View::Quarter, View::Side] {
-                draw(&mut c, size, Frame::Sit(view), true, 0.0, 0.0);
+                draw(&mut c, skin, size, Frame::Sit(view), true, 0.0, 0.0);
                 let (top, bottom) = rows(&c, 3);
                 let tol = 3 + size as i32 / 30;
                 let height = bottom - top + 1;
                 assert!(
                     (height - size as i32).abs() <= tol,
-                    "{view:?} {size}: {height}"
+                    "{skin:?} {view:?} {size}: {height}"
                 );
                 assert!(
                     (bottom + 1 - feet(size).1).abs() <= 2,
-                    "{view:?} {size}: {bottom}"
+                    "{skin:?} {view:?} {size}: {bottom}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn switching_the_skin_redraws_at_the_same_size() {
+        let mut c = Canvas::default();
+        let mut image = |skin| {
+            draw(&mut c, skin, 80, Frame::Happy, true, 0.0, 0.0);
+            c.bgra.clone()
+        };
+        let cat = image(Skin::Cat);
+        assert_ne!(cat, image(Skin::Frog));
+        assert_eq!(cat, image(Skin::Cat));
+        for skin in Skin::ALL {
+            assert_eq!(icon(skin.tray_png(), 16).unwrap().len(), 16 * 16 * 4);
         }
     }
 
@@ -699,7 +740,7 @@ mod tests {
     fn flipping_mirrors_side_views_only() {
         let mut c = Canvas::default();
         let mut image = |frame, right| {
-            draw(&mut c, 80, frame, right, 0.0, 0.0);
+            draw(&mut c, Skin::Cat, 80, frame, right, 0.0, 0.0);
             c.solid.clone()
         };
         assert_eq!(image(Frame::Happy, true), image(Frame::Happy, false));
@@ -716,7 +757,7 @@ mod tests {
     fn breathing_moves_the_head_but_not_the_feet() {
         let mut c = Canvas::default();
         let mut span = |breath| {
-            draw(&mut c, 120, Frame::Sleep, true, 0.0, breath);
+            draw(&mut c, Skin::Cat, 120, Frame::Sleep, true, 0.0, breath);
             rows(&c, 3)
         };
         let (rest, inhale) = (span(0.0), span(0.03));
@@ -742,11 +783,11 @@ mod tests {
 
     #[test]
     fn eyes_move_toward_the_cursor_on_screen_and_stay_on_the_face() {
-        let size = 160;
-        for frame in all_frames().into_iter().filter(|f| f.eyes().is_some()) {
-            for right in [true, false] {
+        let frames = || all_frames().into_iter().filter(|f| f.eyes().is_some());
+        for (skin, size) in skins([160]) {
+            for (frame, right) in frames().flat_map(|f| [(f, true), (f, false)]) {
                 let mut face = Canvas::default();
-                let base = pose(size, frame, right, 0.0, 0.0);
+                let base = pose(skin, size, frame, right, 0.0, 0.0);
                 face.draw(base).unwrap();
                 let index = frame.eyes().unwrap().0;
                 face.frames[index].bgra.fill([0; 4]);
@@ -758,13 +799,16 @@ mod tests {
                     for (i, p) in c.bgra.chunks_exact(4).enumerate() {
                         let old = &face.bgra[i * 4..i * 4 + 4];
                         if (0..3).any(|k| p[k].abs_diff(old[k]) > 60) {
-                            assert!(face.solid[i] > 250, "{frame:?} 眼睛跑出脸外 {gaze:?}");
+                            assert!(
+                                face.solid[i] > 250,
+                                "{skin:?} {frame:?} 眼睛跑出脸外 {gaze:?}"
+                            );
                         }
                     }
                     eye_center(&c, &face)
                 };
                 let mid = look((0, 0));
-                assert!(mid.2 > 40, "{frame:?} 没画出眼睛");
+                assert!(mid.2 > 40, "{skin:?} {frame:?} 没画出眼睛");
                 for gaze in [
                     (16i8, 0i8),
                     (-16, 0),
@@ -778,7 +822,7 @@ mod tests {
                     let along = dx * f64::from(gaze.0) + dy * f64::from(gaze.1);
                     assert!(
                         along > 8.0,
-                        "{frame:?} right={right} {gaze:?}: {dx:.1},{dy:.1}"
+                        "{skin:?} {frame:?} right={right} {gaze:?}: {dx:.1},{dy:.1}"
                     );
                 }
             }
@@ -792,7 +836,7 @@ mod tests {
             (Frame::Trip(3), true),
             (Frame::Trip(3), false),
         ] {
-            let base = pose(80, frame, right, 0.0, 0.0);
+            let base = pose(Skin::Cat, 80, frame, right, 0.0, 0.0);
             let mut plain = Canvas::default();
             plain.draw(base).unwrap();
             let mut seen = std::collections::BTreeSet::new();
@@ -826,7 +870,7 @@ mod tests {
     #[test]
     fn fading_goes_smoothly_from_one_picture_to_the_other() {
         let old = Shot::new(Frame::Sit(View::Quarter), true);
-        let base = pose(80, Frame::Sit(View::Front), true, 0.0, 0.0);
+        let base = pose(Skin::Cat, 80, Frame::Sit(View::Front), true, 0.0, 0.0);
         let mut c = Canvas::default();
         let mut image = |fading| {
             c.draw(Pose { fading, ..base }).unwrap();
@@ -854,7 +898,15 @@ mod tests {
     #[test]
     fn shadow_and_edge_do_not_catch_the_mouse() {
         let mut c = Canvas::default();
-        draw(&mut c, 80, Frame::Sit(View::Front), true, 0.0, 0.0);
+        draw(
+            &mut c,
+            Skin::Cat,
+            80,
+            Frame::Sit(View::Front),
+            true,
+            0.0,
+            0.0,
+        );
         let side = c.side as i32;
         let soft = (0..side * side)
             .filter(|&i| c.bgra[(i * 4 + 3) as usize] > 40 && !c.hit(i % side, i / side))

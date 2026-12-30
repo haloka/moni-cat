@@ -187,6 +187,7 @@ impl Pet {
         let f = &self.follower;
         let density = density_at(&self.screens, f.center);
         let pose = Pose::new(
+            self.options.skin,
             (f.size_px() * density).round() as u32,
             &self.stage,
             self.brain.lift() + self.play.lift(),
@@ -401,6 +402,7 @@ impl Pet {
                 self.options.follow = on;
                 self.follower.place(self.follower.center, &self.monitors);
             }
+            Action::Skin(skin) => self.options.skin = skin,
             Action::Size(v) if SIZES.iter().any(|s| s.0 == v) => {
                 self.options.size = v;
                 // 脚底不动，往上长。
