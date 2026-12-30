@@ -602,7 +602,17 @@ mod tests {
 
     #[test]
     fn menu_choices_change_the_cat() {
+        use moni_core::skin::Skin;
+
         let mut p = pet();
+        let cat = p.paint().unwrap().image.unwrap().bgra;
+        p.act(Action::Skin(Skin::Frog));
+        assert_eq!(p.options.skin, Skin::Frog);
+        let frog = p.paint().unwrap().image.unwrap().bgra;
+        assert_ne!(cat, frog);
+        p.act(Action::Skin(Skin::Cat));
+        assert_eq!(p.options.skin, Skin::Cat);
+
         let feet = p.follower.center.1 + 40.0;
         p.act(Action::Size(144));
         assert_eq!(p.follower.center.1 + 72.0, feet);

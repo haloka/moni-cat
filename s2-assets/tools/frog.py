@@ -168,7 +168,7 @@ class Fig:
         """layer="face" 时不画眼珠，眼珠另存一层，由程序平移来看光标。"""
         at = lambda pts: move(pts, x, y, tilt, k)
         E = lambda *a: at(ellipse(*a))
-        if view == "q":
+        if view in ("q", "backq"):
             skull = [E(0, 0, 112, 78), E(16, 12, 104, 66)]
             bumps, face_x = [(-34, -58, 46), (72, -56, 43)], 24
         elif view == "side":
@@ -487,7 +487,7 @@ def up_reach(s, high):
 
 
 def pat_down(s, hit):
-    f = sit(arms="left" if s < 0 else "right", hy=8 if hit else 0, look=(s * 3, 12))
+    f = sit(arms="right" if s < 0 else "left", hy=8 if hit else 0, look=(s * 3, 12))
     if hit:
         f.limb([(s * 40, -100), (s * 44, -56), (s * 21, -16)], 12, 90, 1.0)
     else:
@@ -746,7 +746,7 @@ def tray():
     f.pen(curve([(-46, -100), (0, -94), (46, -98)]), 9)
     im = Image.fromarray(f.finish())
     x, y = FEET[0], FEET[1] - 117
-    im.crop((x - 122, y - 122, x + 122, y + 122)).resize((256, 256), Image.LANCZOS).save(CRATE / "assets/tray_frog.png", optimize=True)
+    im.crop((x - 128, y - 128, x + 128, y + 128)).resize((256, 256), Image.LANCZOS).save(CRATE / "assets/tray_frog.png", optimize=True)
 
 
 def main():

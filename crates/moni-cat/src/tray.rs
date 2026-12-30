@@ -195,43 +195,46 @@ mod tests {
 
     use super::*;
 
+    fn render_icon(skin: Skin, side: i32) -> Vec<[u32; 3]> {
+        let icon = create_icon(skin, side).unwrap();
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let info = bitmap_info(side);
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(dc, HGDIOBJ(bmp.0));
+            DrawIconEx(
+                dc,
+                0,
+                0,
+                icon,
+                side,
+                side,
+                0,
+                Some(HBRUSH::default()),
+                DI_NORMAL,
+            )
+            .unwrap();
+            let mut v = Vec::new();
+            for y in 0..side {
+                for x in 0..side {
+                    let c = GetPixel(dc, x, y).0;
+                    v.push([c & 255, c >> 8 & 255, c >> 16 & 255]);
+                }
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(dc);
+            let _ = DestroyIcon(icon);
+            v
+        }
+    }
+
     /// 真的让系统画一遍图标，确认透明、颜色和尺寸都对。
     #[test]
     fn windows_draws_the_icon_with_eyes_ears_and_clear_corners() {
         for side in [16, 20, 24, 32, 48] {
-            let icon = create_icon(Skin::Cat, side).unwrap();
-            let colors = unsafe {
-                let dc = CreateCompatibleDC(None);
-                let info = bitmap_info(side);
-                let mut bits = std::ptr::null_mut();
-                let bmp =
-                    CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-                let old = SelectObject(dc, HGDIOBJ(bmp.0));
-                DrawIconEx(
-                    dc,
-                    0,
-                    0,
-                    icon,
-                    side,
-                    side,
-                    0,
-                    Some(HBRUSH::default()),
-                    DI_NORMAL,
-                )
-                .unwrap();
-                let mut v = Vec::new();
-                for y in 0..side {
-                    for x in 0..side {
-                        let c = GetPixel(dc, x, y).0;
-                        v.push([c & 255, c >> 8 & 255, c >> 16 & 255]);
-                    }
-                }
-                SelectObject(dc, old);
-                let _ = DeleteObject(HGDIOBJ(bmp.0));
-                let _ = DeleteDC(dc);
-                let _ = DestroyIcon(icon);
-                v
-            };
+            let colors = render_icon(Skin::Cat, side);
             // 底是黑的，四角没画到就还是黑。
             for i in [side * (side - 1), side * side - 1] {
                 assert_eq!(colors[i as usize], [0, 0, 0], "{side}");
@@ -245,6 +248,22 @@ mod tests {
             assert!(
                 colors[half..].iter().filter(warm).count() >= 2,
                 "{side} 没有眼睛"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_draws_the_frog_icon_with_green_face_and_clear_corners() {
+        for side in [16, 20, 24, 32, 48] {
+            let colors = render_icon(Skin::Frog, side);
+            // 底是黑的，四角没画到就还是黑。
+            for i in [0, side - 1, side * (side - 1), side * side - 1] {
+                assert_eq!(colors[i as usize], [0, 0, 0], "{side}");
+            }
+            let green = |c: &&[u32; 3]| c[1] > 180 && c[1] > c[0] + 40 && c[1] > c[2] + 40;
+            assert!(
+                colors.iter().filter(green).count() >= (side * side / 5) as usize,
+                "{side} 没画出青蛙"
             );
         }
     }
