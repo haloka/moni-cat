@@ -4,8 +4,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
-    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSImage, NSMenu, NSMenuItem,
-    NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
+    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSImage, NSMenu,
+    NSMenuItem, NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
 };
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::CGImageAlphaInfo;
@@ -137,6 +137,33 @@ impl Menu {
             });
         }
     }
+}
+
+/// 让卡片和设置窗口里的 ⌘C、⌘V 这些有用：系统是从主菜单里找快捷键的。这个程序从不激活，菜单本身看不到。
+pub fn install_shortcuts(mtm: MainThreadMarker, app: &NSApplication) {
+    let edit = empty(mtm);
+    for (action, key) in [
+        (sel!(copy:), ns_string!("c")),
+        (sel!(paste:), ns_string!("v")),
+        (sel!(cut:), ns_string!("x")),
+        (sel!(selectAll:), ns_string!("a")),
+    ] {
+        // SAFETY: 不指定目标，由选着字的那个控件自己处理。
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                ns_string!(""),
+                Some(action),
+                key,
+            )
+        };
+        edit.addItem(&item);
+    }
+    let main = empty(mtm);
+    let parent = plain(mtm, "");
+    parent.setSubmenu(Some(&edit));
+    main.addItem(&parent);
+    app.setMainMenu(Some(&main));
 }
 
 /// 在光标处打开，关上之后才返回；期间画面照常刷新，所以调用时不能借着 `App`。

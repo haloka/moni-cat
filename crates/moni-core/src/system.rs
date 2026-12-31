@@ -248,13 +248,17 @@ mod tests {
     fn reads_sensible_numbers_from_this_machine() {
         let mut r = Reader::default();
         assert_eq!(r.read().cpu, None);
-        // 让处理器有点事做，保证两次读数之间时间往前走。
+        // 让处理器有点事做，直到读数更新：查得太勤时 macOS 会给旧数据，最长将近一秒。
         let start = std::time::Instant::now();
-        let mut n = 0u64;
-        while start.elapsed().as_millis() < 300 {
-            n = std::hint::black_box(n + 1);
+        let mut now = Reading::default();
+        while now.cpu.is_none_or(|v| v <= 0.0) && start.elapsed().as_secs() < 3 {
+            let round = std::time::Instant::now();
+            let mut n = 0u64;
+            while round.elapsed().as_millis() < 300 {
+                n = std::hint::black_box(n + 1);
+            }
+            now = r.read();
         }
-        let now = r.read();
         assert!(now.cpu.is_some_and(|v| v > 0.0 && v <= 1.0), "{now:?}");
         assert!(now.memory.is_some_and(|v| v > 0.02 && v <= 1.0), "{now:?}");
         if let Some(b) = now.battery {

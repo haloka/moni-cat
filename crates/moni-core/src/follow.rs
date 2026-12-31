@@ -21,6 +21,9 @@ const FLIP_HOLD_SEC: f64 = 0.15;
 /// 被屏幕边缘挡住多久就放弃，光标再移动多少才重新尝试。
 const STALL_SEC: f64 = 0.15;
 const STALL_RETRY_DIP: f64 = 8.0;
+/// 离卡片至少多远，以及卡片打开在身上时走开的速度。
+const ZONE_GAP_DIP: f64 = 4.0;
+const LEAVE_SPEED: f64 = 900.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Monitor {
@@ -104,6 +107,65 @@ pub fn clamp_to_desktop(center: (f64, f64), size_dip: f64, monitors: &[Monitor])
     )
 }
 
+/// 角色不能进去的地方：左、上、右、下，桌面像素。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zone {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Zone {
+    /// 四边各放大一截。
+    fn grown(self, by: f64) -> Self {
+        Self {
+            left: self.left - by,
+            top: self.top - by,
+            right: self.right + by,
+            bottom: self.bottom + by,
+        }
+    }
+
+    pub fn has(self, p: (f64, f64)) -> bool {
+        p.0 > self.left && p.0 < self.right && p.1 > self.top && p.1 < self.bottom
+    }
+
+    /// 从 `a` 直走到 `b` 会不会穿过去。只擦着边不算。
+    fn blocks(self, a: (f64, f64), b: (f64, f64)) -> bool {
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        for (p, q, lo, hi) in [
+            (a.0, b.0, self.left, self.right),
+            (a.1, b.1, self.top, self.bottom),
+        ] {
+            let d = q - p;
+            if d.abs() < 1e-9 {
+                if p <= lo || p >= hi {
+                    return false;
+                }
+                continue;
+            }
+            let (s, e) = ((lo - p) / d, (hi - p) / d);
+            from = from.max(s.min(e));
+            to = to.min(s.max(e));
+        }
+        from + 1e-9 < to
+    }
+
+    fn corners(self) -> [(f64, f64); 4] {
+        [
+            (self.left, self.top),
+            (self.right, self.top),
+            (self.right, self.bottom),
+            (self.left, self.bottom),
+        ]
+    }
+}
+
+fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
 #[derive(Clone, Debug)]
 pub struct Follower {
     /// 猫身中心。以中心为准，跨到不同缩放的屏幕时不会在边界上来回跳。
@@ -122,6 +184,8 @@ pub struct Follower {
     pub extra_gap: f64,
     /// 趴着睡着时不跟着光标左右翻身。
     pub can_turn: bool,
+    /// 打开着的单词卡。不进去，要过去就绕路。
+    pub avoid: Option<Zone>,
     smooth: Option<(f64, f64)>,
     hold_sec: f64,
     flip_sec: f64,
@@ -142,6 +206,7 @@ impl Follower {
             boost: 1.0,
             extra_gap: 0.0,
             can_turn: true,
+            avoid: None,
             smooth: None,
             hold_sec: 0.0,
             flip_sec: 0.0,
@@ -182,6 +247,82 @@ impl Follower {
         self.speed = 0.0;
     }
 
+    /// 身体中心不能进的范围：禁区加上半个身体，再留一点空。
+    fn keep_out(&self) -> Option<Zone> {
+        Some(
+            self.avoid?
+                .grown(self.size_px() * 0.5 + ZONE_GAP_DIP * self.scale),
+        )
+    }
+
+    /// 有没有站在禁区里。
+    pub fn is_trespassing(&self) -> bool {
+        self.keep_out().is_some_and(|z| z.has(self.center))
+    }
+
+    /// 离 `p` 最近、在桌面内又不在禁区里的位置。四面都没地方就留在原处。
+    pub fn allowed(&self, p: (f64, f64), monitors: &[Monitor]) -> (f64, f64) {
+        let p = clamp_to_desktop(p, self.size_dip, monitors);
+        let Some(z) = self.keep_out().filter(|z| z.has(p)) else {
+            return p;
+        };
+        [(z.left, p.1), (z.right, p.1), (p.0, z.top), (p.0, z.bottom)]
+            .into_iter()
+            .filter(|q| apart(clamp_to_desktop(*q, self.size_dip, monitors), *q) < 0.5)
+            .min_by(|a, b| apart(*a, p).total_cmp(&apart(*b, p)))
+            .unwrap_or(p)
+    }
+
+    /// 卡片打开在身上时让开，走着出去，不瞬移。
+    pub fn leave_zone(&mut self, dt: f64, monitors: &[Monitor]) {
+        if !self.is_trespassing() {
+            return;
+        }
+        let to = self.allowed(self.center, monitors);
+        let far = apart(to, self.center);
+        let step = LEAVE_SPEED * self.scale * dt.clamp(0.0, 0.1);
+        let k = if far > step { step / far } else { 1.0 };
+        let c = self.center;
+        self.slide_to((c.0 + (to.0 - c.0) * k, c.1 + (to.1 - c.1) * k), monitors);
+    }
+
+    /// 去 `target` 先往哪走：直走会穿过禁区就先去最顺路的那个角。绕不过去为空。
+    fn way(&self, target: (f64, f64), monitors: &[Monitor]) -> Option<(f64, f64)> {
+        let Some(zone) = self.keep_out() else {
+            return Some(target);
+        };
+        if !zone.blocks(self.center, target) {
+            return Some(target);
+        }
+        // 光标贴着卡片时，身体到不了它那里，但走近一点就够。
+        let goal = self.allowed(target, monitors);
+        if !zone.blocks(self.center, goal) {
+            return Some(goal);
+        }
+        let corners = zone.grown(0.5).corners();
+        let fits = |c: (f64, f64)| apart(clamp_to_desktop(c, self.size_dip, monitors), c) < 0.5;
+        // 从一个角到目标有多远；看不到就再绕一个角。
+        let rest = |i: usize| {
+            if !zone.blocks(corners[i], goal) {
+                return apart(corners[i], goal);
+            }
+            [(i + 1) % 4, (i + 3) % 4]
+                .into_iter()
+                .filter(|n| fits(corners[*n]) && !zone.blocks(corners[*n], goal))
+                .map(|n| apart(corners[i], corners[n]) + apart(corners[n], goal))
+                .fold(f64::INFINITY, f64::min)
+        };
+        (0..4)
+            .filter(|i| {
+                let c = corners[*i];
+                apart(self.center, c) > 0.1 && fits(c) && !zone.blocks(self.center, c)
+            })
+            .map(|i| (apart(self.center, corners[i]) + rest(i), corners[i]))
+            .filter(|(far, _)| far.is_finite())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, c)| c)
+    }
+
     fn halt(&mut self) {
         self.chasing = false;
         self.speed = 0.0;
@@ -199,6 +340,12 @@ impl Follower {
         self.smooth = Some(target);
 
         self.update_facing(dt, target);
+
+        // 光标在卡片上是在用卡片，别凑过去。
+        if self.is_trespassing() || self.avoid.is_some_and(|z| z.has(raw)) {
+            self.halt();
+            return;
+        }
 
         let gap = self.gap_dip(target);
         if !self.chasing {
@@ -230,7 +377,13 @@ impl Follower {
         let wanted = (remaining * SPEED_GAIN * boost).clamp(MIN_SPEED, self.max_speed * boost);
         self.speed = (self.speed + ACCEL * boost * dt).min(wanted);
         let step = (self.speed * dt).min(remaining) * self.scale;
-        let moved = self.advance(target, step, monitors);
+        let to = self.way(target, monitors).unwrap_or(self.center);
+        let moved = if to == target {
+            self.advance(to, step, monitors)
+        } else {
+            // 绕路时走到拐角为止，不冲过头。
+            self.advance(to, step.min(apart(to, self.center)), monitors)
+        };
 
         if moved < step * 0.05 {
             self.stall_sec += dt;
@@ -269,7 +422,12 @@ impl Follower {
         let (mx, my) = (got.0 - self.center.0, got.1 - self.center.1);
         let dist = mx.hypot(my);
         let ratio = if dist > step { step / dist } else { 1.0 };
-        self.center = (self.center.0 + mx * ratio, self.center.1 + my * ratio);
+        let next = (self.center.0 + mx * ratio, self.center.1 + my * ratio);
+        // 沿屏幕边滑的时候也不能滑进禁区。
+        if self.keep_out().is_some_and(|z| z.has(next)) {
+            return 0.0;
+        }
+        self.center = next;
         if let Some(m) = monitor_at(monitors, self.center) {
             self.scale = m.scale();
         }
@@ -462,5 +620,87 @@ mod tests {
             assert!(f.center.1 >= 40.0 && f.center.1 <= 992.0);
             assert!(!f.chasing);
         }
+    }
+
+    fn desk() -> [Monitor; 1] {
+        [Monitor {
+            bounds: RectI32::new(0, 0, 1440, 900),
+            work: RectI32::new(0, 25, 1440, 850),
+            dpi: 96,
+        }]
+    }
+
+    fn card(left: f64, top: f64) -> Zone {
+        Zone {
+            left,
+            top,
+            right: left + 340.0,
+            bottom: top + 352.0,
+        }
+    }
+
+    /// 从各个方向追到卡片另一边：全程不碰卡片，最后都追得到。
+    #[test]
+    fn the_card_is_walked_around_and_never_entered() {
+        let desk = desk();
+        let zone = card(550.0, 250.0);
+        let around = [
+            (300, 420),
+            (1150, 420),
+            (720, 100),
+            (720, 780),
+            (350, 120),
+            (1100, 760),
+            (560, 790),
+        ];
+        for from in around {
+            for to in around {
+                let start = (f64::from(from.0), f64::from(from.1));
+                let mut f = Follower::new(start, 96.0, 900.0, &desk);
+                f.avoid = Some(zone);
+                for _ in 0..60 * 8 {
+                    f.step(1.0 / 60.0, to, &desk);
+                    assert!(!f.is_trespassing(), "{from:?} → {to:?} 在 {:?}", f.center);
+                }
+                let gap = f.gap_dip((f64::from(to.0), f64::from(to.1)));
+                assert!(gap <= START_GAP_DIP, "{from:?} → {to:?} 停在 {gap} 外");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_opened_on_the_pet_makes_it_step_aside() {
+        let desk = desk();
+        // 贴着屏幕左上角的卡片：左边和上面都没地方，只能往右或往下。
+        for zone in [card(550.0, 250.0), card(0.0, 25.0), card(1100.0, 498.0)] {
+            let middle = (zone.left + 170.0, zone.top + 176.0);
+            let mut f = Follower::new(middle, 96.0, 900.0, &desk);
+            f.avoid = Some(zone);
+            for _ in 0..90 {
+                let before = f.center;
+                f.leave_zone(1.0 / 60.0, &desk);
+                assert!(apart(before, f.center) < 20.0, "不瞬移");
+            }
+            assert!(!f.is_trespassing(), "{zone:?} {:?}", f.center);
+            let c = clamp_to_desktop(f.center, 96.0, &desk);
+            assert!(apart(c, f.center) < 0.5, "没跑出屏幕");
+        }
+    }
+
+    #[test]
+    fn the_pet_stays_put_while_the_card_is_being_used() {
+        let desk = desk();
+        let mut f = Follower::new((200.0, 400.0), 96.0, 900.0, &desk);
+        f.avoid = Some(card(550.0, 250.0));
+        for _ in 0..240 {
+            f.step(1.0 / 60.0, (700, 400), &desk);
+        }
+        assert_eq!(f.center, (200.0, 400.0));
+        // 卡片关了照常追。
+        f.avoid = None;
+        for _ in 0..240 {
+            f.step(1.0 / 60.0, (700, 400), &desk);
+        }
+        assert!(f.center.0 > 500.0);
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use moni_core::anime::Anime;
 use moni_core::brain::{Act, Brain, Frame, SCOOT_DIP, Senses, View};
-use moni_core::follow::{Follower, Monitor, clamp_to_desktop, monitor_at};
+use moni_core::follow::{Follower, Monitor, monitor_at};
 use moni_core::play::{Move, Play, Scene, Touch};
 use moni_core::sprite::{Canvas, Pose};
 use moni_core::stage::{Shot, Stage};
@@ -133,6 +133,9 @@ impl Pet {
             self.release();
         }
         let placed = self.follower.center;
+        if !self.is_held() {
+            self.follower.leave_zone(dt, &self.monitors);
+        }
         self.follower.can_turn = !self.brain.keeps_facing();
         let busy = self.is_held() || input.menu_open;
         let was = self.brain.act;
@@ -245,6 +248,7 @@ impl Pet {
             || self.play.is_active()
             || self.trail.is_fading()
             || self.follower.chasing
+            || self.follower.is_trespassing()
             || self.is_held()
         {
             return None;
@@ -269,7 +273,11 @@ impl Pet {
             size: f.size_dip,
             face_right: f.face_right,
             idle: self.brain.can_play(),
-            enabled: self.options.play && !busy && !input.control,
+            // 光标在卡片上时不扑。
+            enabled: self.options.play
+                && !busy
+                && !input.control
+                && !f.avoid.is_some_and(|z| z.has(at)),
         }
     }
 
@@ -305,7 +313,7 @@ impl Pet {
         if far > 0.0 {
             let c = self.follower.center;
             let want = (c.0 + self.run_dir.0 * far, c.1 + self.run_dir.1 * far);
-            let to = clamp_to_desktop(want, self.follower.size_dip, &self.monitors);
+            let to = self.follower.allowed(want, &self.monitors);
             self.follower.slide_to(to, &self.monitors);
         }
     }
@@ -327,7 +335,7 @@ impl Pet {
         if self.brain.push > 0.0 {
             let from = self.follower.center;
             let want = (from.0 + dir * self.brain.push, from.1);
-            let to = clamp_to_desktop(want, self.follower.size_dip, &self.monitors);
+            let to = self.follower.allowed(want, &self.monitors);
             self.follower.place(to, &self.monitors);
             if act == Act::Scoot {
                 self.trail.push((to.0 - from.0).abs());
@@ -340,7 +348,7 @@ impl Pet {
         let (x, y) = self.follower.center;
         let away = f64::from(cursor.0) <= x;
         let end = x + if away { SCOOT_DIP } else { -SCOOT_DIP };
-        let got = clamp_to_desktop((end, y), self.follower.size_dip, &self.monitors);
+        let got = self.follower.allowed((end, y), &self.monitors);
         if (got.0 - end).abs() < 1.0 {
             away
         } else {
@@ -392,7 +400,7 @@ impl Pet {
     }
 
     fn settle(&mut self, center: (f64, f64)) {
-        let c = clamp_to_desktop(center, self.follower.size_dip, &self.monitors);
+        let c = self.follower.allowed(center, &self.monitors);
         self.follower.place(c, &self.monitors);
     }
 
@@ -425,6 +433,8 @@ impl Pet {
                 }
             }
             Action::Lang(lang) => self.options.lang = lang,
+            Action::Deck(deck) => self.options.deck = deck,
+            Action::Pace(pace) => self.options.pace = pace,
             Action::Show => self.brain.show_all(),
             Action::Trick => self.brain.perform(),
             Action::Scoot => self.brain.scoot(true),
@@ -432,8 +442,10 @@ impl Pet {
                 // 跟随开着的话，放过去马上又会跑回来。
                 self.options.follow = false;
                 let at = perch(&self.monitors, self.follower.size_dip);
-                self.follower.place(at, &self.monitors);
+                self.settle(at);
             }
+            // 单词卡由窗口那边处理。
+            Action::Draw | Action::Book | Action::Feed | Action::AiSettings | Action::Voices => {}
             Action::Size(_) | Action::Speed(_) | Action::Exit => {}
         }
     }

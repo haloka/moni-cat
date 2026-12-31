@@ -8,7 +8,9 @@ use objc2_core_foundation::CGPoint;
 use moni_core::follow::START_GAP_DIP;
 use moni_core::vitals::Reading;
 
+use super::face::Hand;
 use super::{App, describe};
+use crate::menu::Action;
 use crate::pet::{Input, Pet};
 use crate::screen::Screen;
 
@@ -27,6 +29,8 @@ enum Step {
     Catch,
     /// 按住 Control 把猫拖开再松手。
     Drag,
+    /// 抽一张单词卡，保存，再翻单词本。
+    Card,
 }
 
 pub struct SelfTest {
@@ -67,6 +71,7 @@ impl SelfTest {
         steps.push(("不按 Control 时点穿".to_owned(), Step::PassThrough));
         steps.push(("按住 Control 时接住".to_owned(), Step::Catch));
         steps.push(("按住 Control 拖动".to_owned(), Step::Drag));
+        steps.push(("抽单词卡并保存".to_owned(), Step::Card));
         Self {
             steps,
             index: 0,
@@ -93,7 +98,7 @@ impl SelfTest {
                 cursor,
                 ..Default::default()
             },
-            Step::PassThrough => Input {
+            Step::PassThrough | Step::Card => Input {
                 cursor: cat,
                 ..Default::default()
             },
@@ -117,7 +122,7 @@ impl SelfTest {
     }
 
     /// 每帧画完后看一眼。全部跑完返回是否通过。
-    pub fn observe(&mut self, app: &App) -> Option<bool> {
+    pub fn observe(&mut self, app: &mut App) -> Option<bool> {
         self.ticks += 1;
         self.stole_focus |=
             NSApplication::sharedApplication(app.mtm).isActive() || app.cat.panel().isKeyWindow();
@@ -149,6 +154,58 @@ impl SelfTest {
                     format!("挪了 {moved:?}，应为 {DRAG_BY:?}"),
                 )
             }),
+            Step::Card => {
+                if self.ticks == 1 {
+                    app.learn(Action::Draw);
+                    app.card.click_times(app.mtm);
+                }
+                (t > 1.0).then(|| {
+                    let word = |app: &App| Some(app.study.as_ref()?.current()?.1.word.clone());
+                    let drawn = word(app);
+                    let open = app.card.is_open() && app.card.number() > 0;
+                    // 按钮能拖着滑，点一下也还管用。
+                    let clicked = app.auto.times() == 2;
+                    let roomy = app.card.can_swipe_all_over();
+                    let menu = app.card.right_click_offers();
+                    let picked = menu && app.card.select_word() && {
+                        let before = app.study.as_ref().map_or(0, |s| s.saved());
+                        app.pick();
+                        app.study.as_ref().map_or(0, |s| s.saved()) == before + 1
+                    };
+                    // 像手指那样往右滑过去，等于保存。
+                    let window = app.card.zone(app.flip);
+                    app.swiped(Hand::Press(false));
+                    app.swiped(Hand::Pull(150.0, 4.0));
+                    let slid = app.card.slid() > 100.0 && app.card.zone(app.flip) == window;
+                    app.swiped(Hand::Release);
+                    for _ in 0..60 {
+                        app.swipe_on(1.0 / 60.0);
+                    }
+                    let slid = slid && app.card.slid() == 0.0;
+                    let next = word(app);
+                    app.learn(Action::Book);
+                    let kept = word(app);
+                    app.card.close();
+                    if let Some(dir) = app.study.take().map(|s| s.folder().to_owned()) {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    (
+                        open && picked
+                            && clicked
+                            && roomy
+                            && slid
+                            && drawn.is_some()
+                            && next != drawn
+                            && kept == drawn,
+                        format!(
+                            "圈选{}，按钮{}，滑的范围{}，抽到 {drawn:?}，下一张 {next:?}，单词本里是 {kept:?}",
+                            if picked { "能存" } else { "没存上" },
+                            if clicked { "点得到" } else { "点不到" },
+                            if roomy { "是整张" } else { "有缺口" },
+                        ),
+                    )
+                })
+            }
         };
         let (passed, detail) = result?;
         self.line(passed, &self.steps[self.index].0.clone(), &detail);

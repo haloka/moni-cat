@@ -3,12 +3,18 @@
 //! 光标、Control 键和左键状态靠轮询；按键和滚轮用 `NSEvent` 的全局监听，只登记鼠标事件。
 //! 苹果只对键盘类事件要求辅助功能授权，这里不读键盘。
 
+mod ai;
+mod card;
+mod face;
 mod menu;
 mod overlay;
 mod selftest;
+mod voice;
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
@@ -17,8 +23,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventPhase, NSEventType, NSMenu, NSMenuDelegate, NSMenuItem, NSScreen,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSEvent,
+    NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType, NSMenu, NSMenuDelegate,
+    NSMenuItem, NSScreen, NSTextField, NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{
@@ -27,14 +34,28 @@ use objc2_foundation::{
 };
 use objc2_quartz_core::CADisplayLink;
 
+use moni_core::ai::{
+    Explained, LONGEST_QUESTION, MODELS, Provider, STYLES, Settings, Talk, Turn, Who, is_model_list,
+};
+use moni_core::brain::Reaction;
+use moni_core::cards::{self, Card, Pace, Picked, Pile, Refused, Speech, Study};
+use moni_core::follow::monitor_at;
 use moni_core::skin::Skin;
+use moni_core::sound::{Auto, Cue};
+use moni_core::swipe::Swipe;
 use moni_core::system::Reader;
 use moni_core::text::{self, Lang, text};
+use moni_core::trick::Trick;
 use moni_core::vitals::Reading;
 
+use self::ai::{AiWindow, Job, Line};
+use self::card::{CardWindow, Downloads, Online};
+use self::face::Hand;
 use self::menu::Menu;
 use self::overlay::Overlay;
 use self::selftest::SelfTest;
+use self::voice::{Said, Voice};
+use self::words::Words;
 use crate::menu::Action;
 use crate::mouse::{Counts, Event, Wheel};
 use crate::pet::{Input, Pet};
@@ -70,6 +91,22 @@ define_class!(
     pub struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSWindowDelegate for Delegate {
+        /// 卡片上的字用自己的编辑框，右键菜单里才能多一项。
+        #[unsafe(method_id(windowWillReturnFieldEditor:toObject:))]
+        fn field_editor(
+            &self,
+            _: &NSWindow,
+            client: Option<&AnyObject>,
+        ) -> Option<Retained<AnyObject>> {
+            // 打字的那格用系统自己的。
+            client
+                .and_then(|c| c.downcast_ref::<NSTextField>())
+                .filter(|label| !label.isEditable())
+                .map(|_| Words::editor(self.mtm()).into())
+        }
+    }
 
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
@@ -113,13 +150,17 @@ define_class!(
         fn pick(&self, item: &NSMenuItem) {
             let action = with_app(|app| app.menu.action(item.tag())).flatten();
             match action {
-                Some(Action::Exit) => NSApplication::sharedApplication(self.mtm()).terminate(None),
+                Some(Action::Exit) => {
+                    with_app(App::keep_prompt);
+                    NSApplication::sharedApplication(self.mtm()).terminate(None);
+                }
                 Some(Action::Lang(lang)) => {
                     text::set_lang(lang);
                     with_app(|app| {
                         app.pet.act(Action::Lang(lang));
                         app.menu.rebuild(self.mtm(), self);
                         app.menu.refresh(&app.pet.options);
+                        app.redraw_card();
                     });
                 }
                 Some(Action::Skin(skin)) => {
@@ -129,10 +170,127 @@ define_class!(
                     });
                 }
                 Some(action) => {
-                    with_app(|app| app.pet.act(action));
+                    with_app(|app| {
+                        app.pet.act(action);
+                        app.learn(action);
+                    });
                 }
                 None => {}
             }
+        }
+
+        #[unsafe(method(cardSkip:))]
+        fn card_skip(&self, _: Option<&AnyObject>) {
+            with_app(|app| app.answer(false));
+        }
+
+        #[unsafe(method(cardKeep:))]
+        fn card_keep(&self, _: Option<&AnyObject>) {
+            with_app(|app| app.answer(true));
+        }
+
+        #[unsafe(method(cardLink:))]
+        fn card_link(&self, link: &NSButton) {
+            // 先放开程序状态再打开浏览器。
+            let now = with_app(|app| {
+                app.pet.brain.react(Reaction::Look);
+                app.study.as_ref()?.current().cloned()
+            })
+            .flatten();
+            if let (Some((speech, card)), Ok(index)) = (now, usize::try_from(link.tag())) {
+                card::look_up(speech, &card, index);
+            }
+        }
+
+        #[unsafe(method(cardStyle:))]
+        fn card_style(&self, _: Option<&AnyObject>) {
+            with_app(|app| {
+                // 选好了就收起来，标题上看得到选了哪种。
+                if let Some(ai) = &mut app.ai {
+                    ai.settings.folded = true;
+                }
+                app.choose_style(app.card.style());
+            });
+        }
+
+        #[unsafe(method(cardExplain:))]
+        fn card_explain(&self, _: Option<&AnyObject>) {
+            with_app(App::explain);
+        }
+
+        #[unsafe(method(cardTimes:))]
+        fn card_times(&self, _: Option<&AnyObject>) {
+            with_app(App::cycle_times);
+        }
+
+        #[unsafe(method(cardAuto:))]
+        fn card_auto(&self, _: Option<&AnyObject>) {
+            with_app(|app| app.auto.toggle());
+        }
+
+        #[unsafe(method(cardFold:))]
+        fn card_fold(&self, _: Option<&AnyObject>) {
+            with_app(App::fold);
+        }
+
+        #[unsafe(method(cardSettings:))]
+        fn card_settings(&self, _: Option<&AnyObject>) {
+            with_app(App::open_ai);
+        }
+
+        #[unsafe(method(cardPick:))]
+        fn card_pick(&self, _: Option<&AnyObject>) {
+            with_app(App::pick);
+        }
+
+        #[unsafe(method(cardAsk:))]
+        fn card_ask(&self, _: Option<&AnyObject>) {
+            with_app(App::follow_up);
+        }
+
+        #[unsafe(method(aiProvider:))]
+        fn ai_provider(&self, _: Option<&AnyObject>) {
+            with_app(App::choose_model);
+        }
+
+        #[unsafe(method(aiModel:))]
+        fn ai_model(&self, _: Option<&AnyObject>) {
+            with_app(App::choose_model);
+        }
+
+        #[unsafe(method(aiStyle:))]
+        fn ai_style(&self, _: Option<&AnyObject>) {
+            with_app(|app| app.choose_style(app.ai_window.style()));
+        }
+
+        #[unsafe(method(aiPage:))]
+        fn ai_page(&self, _: Option<&AnyObject>) {
+            let url = with_app(|app| Some(app.ai.as_ref()?.settings.provider.key_page())).flatten();
+            if let Some(url) = url {
+                ai::browse(url);
+            }
+        }
+
+        #[unsafe(method(aiTest:))]
+        fn ai_test(&self, _: Option<&AnyObject>) {
+            with_app(App::test_key);
+        }
+
+        #[unsafe(method(aiForget:))]
+        fn ai_forget(&self, _: Option<&AnyObject>) {
+            with_app(App::forget_key);
+        }
+
+        #[unsafe(method(cardSpeak:))]
+        fn card_speak(&self, _: Option<&AnyObject>) {
+            with_app(|app| {
+                if app.auto.can_stop() {
+                    app.voice.hush();
+                    app.auto.stop();
+                } else {
+                    app.speak();
+                }
+            });
         }
     }
 );
@@ -153,6 +311,23 @@ pub struct App {
     smear: Overlay,
     menu: Menu,
     menu_open: bool,
+    card: CardWindow,
+    /// 单词本；打不开时为空。
+    study: Option<Study>,
+    downloads: Downloads,
+    /// AI 的设置和对话；打不开时为空。
+    ai: Option<Ai>,
+    ai_window: AiWindow,
+    line: Line,
+    voice: Voice,
+    auto: Auto,
+    /// 刚才念的，要再念几遍时用。
+    saying: Option<(Speech, Card)>,
+    swipe: Swipe,
+    /// 单词那块离开了原位。
+    sliding: bool,
+    /// 单词卡从什么时候起没开着；开着时为空。
+    rested: Option<Instant>,
     /// 动的时候跟着屏幕刷新走，闲的时候停掉，换成 `alarm`。
     link: Retained<CADisplayLink>,
     alarm: Retained<NSTimer>,
@@ -193,6 +368,15 @@ impl App {
         let now = Instant::now();
         let mut pet = Pet::new(screens, seed());
         pet.options.skin = SKIN.get();
+        let study = open_study();
+        let voices = study
+            .as_ref()
+            .filter(|_| test.is_none())
+            .map(|s| s.folder().join("voices"));
+        if let Some(study) = &study {
+            pet.options.deck = study.deck();
+            pet.options.pace = study.pace();
+        }
         Self {
             mtm,
             pet,
@@ -201,6 +385,18 @@ impl App {
             smear: Overlay::create(mtm),
             menu: Menu::install(mtm, delegate, SKIN.get()),
             menu_open: false,
+            card: CardWindow::create(mtm, delegate),
+            downloads: Downloads::default(),
+            ai: study.as_ref().and_then(|s| Ai::open(s.folder())),
+            ai_window: AiWindow::create(mtm, delegate),
+            line: Line::default(),
+            voice: Voice::new(voices),
+            auto: Auto::new(study.as_ref().map_or(1, Study::times)),
+            saying: None,
+            swipe: Swipe::default(),
+            sliding: false,
+            study,
+            rested: Some(now),
             link,
             alarm,
             _monitor: watch_mouse(),
@@ -236,6 +432,16 @@ impl App {
             }
         }
         self.read_system(now);
+        self.receive_downloads();
+        self.receive_answers();
+        if !self.ai_window.is_open() {
+            self.keep_prompt();
+        }
+        self.pop_card(now, &input);
+        self.swipe_on(dt);
+        self.auto_play(dt, now);
+        self.card.float_pick(input.left_down, &self.auto);
+        self.pet.follower.avoid = self.card.zone(self.flip);
         self.pet.update(dt, &input);
         self.present();
         self.cat.set_click_through(!self.pet.catches(&input));
@@ -249,12 +455,626 @@ impl App {
         });
 
         let wait = if self.cat.is_visible() {
-            self.pet.wait(input.cursor)
+            self.pet.wait(input.cursor).filter(|_| !self.sliding)
         } else {
             Some(SLOW)
         };
         self.link.setPaused(wait.is_some());
         self.wake_in(wait.unwrap_or(SLOW));
+    }
+
+    /// 菜单里和单词卡有关的几项。
+    fn learn(&mut self, action: Action) {
+        if action == Action::Voices {
+            ai::browse(VOICE_SETTINGS);
+            return;
+        }
+        if action == Action::AiSettings {
+            self.open_ai();
+            return;
+        }
+        if !matches!(
+            action,
+            Action::Draw | Action::Book | Action::Feed | Action::Deck(_) | Action::Pace(_)
+        ) {
+            return;
+        }
+        // 上次没打开的话再试一次，也许已经修好了。
+        if self.study.is_none() {
+            self.study = open_study();
+            self.ai = self.study.as_ref().and_then(|s| Ai::open(s.folder()));
+        }
+        let Some(study) = &mut self.study else {
+            return;
+        };
+        let t = text();
+        let mut note = "";
+        match action {
+            Action::Draw => study.start(Pile::Deck),
+            Action::Book => study.start(Pile::Book),
+            Action::Deck(deck) => {
+                if let Err(err) = study.set_deck(deck) {
+                    eprintln!("{}: {err}", t.book_failed);
+                }
+                study.start(Pile::Deck);
+            }
+            Action::Pace(pace) => {
+                if let Err(err) = study.set_pace(pace) {
+                    eprintln!("{}: {err}", t.book_failed);
+                }
+                if pace == Pace::Off {
+                    self.card.close();
+                    return;
+                }
+                // 马上来一张，之后再照这个节奏。
+                study.start(Pile::Deck);
+            }
+            _ => match study.feed(&card::copied().unwrap_or_default()) {
+                Ok(Ok(())) => self.pet.brain.eat(),
+                Ok(Err(why)) => {
+                    note = match why {
+                        Refused::Nothing => t.feed_nothing,
+                        Refused::TooLong => t.feed_long,
+                    };
+                    if !self.card.is_open() {
+                        study.start(Pile::Book);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("{}: {err}", t.book_failed);
+                    note = t.book_failed;
+                }
+            },
+        }
+        // 用到哪个词库才去下载哪个。
+        let deck = study.deck();
+        if study.pile() == Pile::Deck && study.is_stale(deck) && self.test.is_none() {
+            self.downloads.start(Online::Deck(deck));
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.leave();
+            self.card.show_ai(&ai.settings);
+        }
+        self.voice.hush();
+        self.auto.restart();
+        self.card.show(study, note);
+        let f = &self.pet.follower;
+        let monitors: Vec<_> = self.pet.screens().iter().map(|s| s.monitor).collect();
+        if let Some(monitor) = monitor_at(&monitors, f.center) {
+            let opening = !self.card.is_open();
+            self.card
+                .open(self.flip, f.center, f.size_dip, monitor.work);
+            // 加入单词时正在吃，不打断。
+            if opening && action != Action::Feed {
+                self.pet.brain.react(Reaction::Greet);
+            }
+            // 还没滑过的用户，晃一下告诉他。
+            let teach = |s: &Study| s.current().is_some() && !s.has_swiped();
+            if opening && self.study.as_ref().is_some_and(teach) {
+                self.swipe.nudge();
+            }
+        }
+    }
+
+    /// 卡片上的保存和不要。
+    fn answer(&mut self, keep: bool) {
+        let Some(study) = &mut self.study else {
+            return;
+        };
+        let saving = keep && study.pile() == Pile::Deck;
+        match study.answer(keep) {
+            Ok(()) => {
+                self.voice.hush();
+                self.auto.restart();
+                if saving {
+                    self.pet.brain.react(Reaction::Keep);
+                } else if !keep {
+                    self.pet.brain.react(if study.pile() == Pile::Book {
+                        Reaction::Farewell
+                    } else {
+                        Reaction::Drop
+                    });
+                }
+                if let Some(ai) = &mut self.ai {
+                    ai.leave();
+                }
+                // 只有集中学习和翻单词本时才接着下一张。
+                if study.pile() == Pile::Deck && study.pace() != Pace::Focus {
+                    self.card.close();
+                } else {
+                    self.card.show(study, "");
+                }
+            }
+            Err(err) => {
+                eprintln!("{}: {err}", text().book_failed);
+                self.card.tell(text().book_failed);
+            }
+        }
+        self.wake_in(Duration::ZERO);
+    }
+
+    /// 把圈选的字放进单词本，卡片和对话都留在原处。
+    fn pick(&mut self) {
+        let t = text();
+        let Some((all, from, to)) = self.card.selection() else {
+            self.card.tell(t.pick_nothing);
+            return;
+        };
+        let Some(study) = &mut self.study else {
+            return;
+        };
+        let note = match study.pick(&all, from, to) {
+            Ok(Ok(Picked::Added(word))) => {
+                self.pet.brain.eat();
+                self.card.deselect();
+                format!("{}{word}", t.picked)
+            }
+            Ok(Ok(Picked::Already(word))) => {
+                self.card.deselect();
+                format!("{}{word}", t.picked_already)
+            }
+            Ok(Err(Refused::Nothing)) => t.pick_nothing.to_owned(),
+            Ok(Err(Refused::TooLong)) => t.feed_long.to_owned(),
+            Err(err) => {
+                eprintln!("{}: {err}", t.book_failed);
+                t.book_failed.to_owned()
+            }
+        };
+        self.card.tell(&note);
+    }
+
+    /// 按了播放：圈了字就只念圈的部分，没圈就念整张卡，念选好的次数。
+    fn speak(&mut self) {
+        let part = self.card.selection().map(|(all, from, to)| {
+            let units: Vec<u16> = all.encode_utf16().collect();
+            String::from_utf16_lossy(units.get(from..to).unwrap_or_default())
+        });
+        if let Some(part) = part {
+            let current = self.study.as_ref().and_then(Study::current);
+            let Some((speech, words)) = cards::to_speak(&part, current) else {
+                self.card.tell(text().pick_nothing);
+                return;
+            };
+            let said = self.voice.speak(speech, &words);
+            self.auto.play();
+            self.saying = Some((speech, words));
+            self.heard(said);
+            return;
+        }
+        self.auto.play();
+        self.speak_card();
+    }
+
+    /// 念整张卡一遍。
+    fn speak_card(&mut self) {
+        self.saying = self.study.as_ref().and_then(Study::current).cloned();
+        self.speak_again();
+    }
+
+    /// 把刚才念的再念一遍。
+    fn speak_again(&mut self) {
+        if let Some((speech, card)) = &self.saying {
+            let said = self.voice.speak(*speech, card);
+            self.heard(said);
+        }
+    }
+
+    fn cycle_times(&mut self) {
+        let times = self.auto.cycle_times();
+        if let Some(study) = &mut self.study
+            && let Err(err) = study.set_times(times)
+        {
+            eprintln!("{}: {err}", text().book_failed);
+        }
+    }
+
+    /// 手在卡片上滑：单词马上跟着走，不等下一帧。
+    fn swiped(&mut self, hand: Hand) {
+        match hand {
+            Hand::Press(mouse) => {
+                // 点一下空白处，放开圈着的字。
+                if mouse {
+                    self.card.deselect();
+                }
+                if self.study.as_ref().and_then(Study::current).is_some() {
+                    self.swipe.press();
+                }
+            }
+            Hand::Pull(dx, dy) => self.swipe.pull(dx, dy),
+            Hand::Release => self.swipe.release(),
+            Hand::Cancel => self.swipe.cancel(),
+        }
+        self.slide_card();
+        self.wake_in(Duration::ZERO);
+    }
+
+    /// 推进滑动；飞出去了就当按了那边的按钮。单词本里往哪边滑都是下一张，免得手滑把存的词弄丢。
+    fn swipe_on(&mut self, dt: f64) {
+        if !self.card.is_open() {
+            self.swipe = Swipe::default();
+        }
+        if let Some(right) = self.swipe.update(dt) {
+            if let Some(study) = &mut self.study
+                && let Err(err) = study.note_swiped()
+            {
+                eprintln!("{}: {err}", text().book_failed);
+            }
+            self.answer(right || self.is_book());
+        }
+        self.slide_card();
+    }
+
+    fn is_book(&self) -> bool {
+        self.study.as_ref().is_some_and(|s| s.pile() == Pile::Book)
+    }
+
+    /// 照滑动的样子摆好单词那块；没在滑就放回原位。
+    fn slide_card(&mut self) {
+        if !self.swipe.is_moving() {
+            if std::mem::take(&mut self.sliding) {
+                self.card.slide(0.0, 0.0, "");
+            }
+            return;
+        }
+        let looking = !std::mem::replace(&mut self.sliding, true);
+        if looking && self.swipe.is_dragged() {
+            self.card.deselect();
+        }
+        let t = text();
+        if looking && self.swipe.is_dragged() {
+            self.pet.brain.react(Reaction::Look);
+        }
+        let lean = self.swipe.lean();
+        let stamp = match (self.is_book(), lean > 0.0) {
+            (true, _) => format!("→ {}", t.card_next),
+            (false, true) => format!("♥ {}", t.card_keep),
+            (false, false) => format!("✕ {}", t.card_skip),
+        };
+        self.card.slide(self.swipe.x(), lean, &stamp);
+    }
+
+    /// 是谁念的，写在卡片上。
+    fn heard(&mut self, said: Option<Said>) {
+        match said {
+            Some(Said::Person) => self.card.tell(text().recorded),
+            Some(Said::Nobody) => {
+                self.card.tell(text().no_voice);
+                self.auto.stop();
+            }
+            Some(Said::System) | None => {}
+        }
+    }
+
+    /// 自动播放：念够次数就翻下一张。用户在圈字或和 AI 说话时停着等。
+    fn auto_play(&mut self, dt: f64, now: Instant) {
+        let said = self.voice.update(now);
+        self.heard(said);
+        if !self.card.is_open() {
+            self.auto.stop();
+            self.pet.brain.accompany(None);
+            return;
+        }
+        let book = |s: &Study| s.pile() == Pile::Book && s.current().is_some();
+        if !self.study.as_ref().is_some_and(book) {
+            self.auto.turn_off();
+        }
+        let held = self.card.is_chatting() || self.card.selection().is_some() || self.sliding;
+        match self.auto.update(dt, self.voice.is_busy(), held) {
+            Some(Cue::Play) => self.speak_card(),
+            Some(Cue::Again) => self.speak_again(),
+            Some(Cue::Next) => self.answer(true),
+            None => {}
+        }
+        self.card.show_auto(&self.auto, held);
+        // 等 AI 时看书，念的时候戴着耳机听。
+        let thinking = self.ai.as_ref().is_some_and(|ai| ai.waiting.is_some());
+        let listening = self.voice.is_busy() || self.auto.is_playing() && !held;
+        self.pet.brain.accompany(if thinking {
+            Some(Trick::Read)
+        } else if listening {
+            Some(Trick::Music)
+        } else {
+            None
+        });
+    }
+
+    /// 换了界面语言，卡片上的字也跟着换。
+    fn redraw_card(&mut self) {
+        if self.ai_window.is_open()
+            && let Some(ai) = &self.ai
+        {
+            self.ai_window.show(&ai.settings, &ai.models, "");
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.leave();
+            self.card.show_ai(&ai.settings);
+        }
+        if let Some(study) = &self.study
+            && self.card.is_open()
+        {
+            self.card.show(study, "");
+        }
+    }
+
+    /// 到时间就跳出一张。正在忙别的（菜单开着、按着鼠标、锁屏）就等空下来。
+    fn pop_card(&mut self, now: Instant, input: &Input) {
+        if self.card.is_open() {
+            self.rested = None;
+            return;
+        }
+        // 刚关上：声音也停掉，从这时候起重新计时。
+        let since = *self.rested.get_or_insert_with(|| {
+            self.voice.hush();
+            now
+        });
+        let pace = self.study.as_ref().map_or(Pace::Off, Study::pace);
+        let busy = input.menu_open || input.left_down || !self.cat.is_visible();
+        if !busy && pace.is_due(now.duration_since(since)) {
+            self.learn(Action::Draw);
+        }
+    }
+
+    fn receive_downloads(&mut self) {
+        let done = match self.downloads.finished() {
+            Some((Online::Deck(deck), cards)) => match &mut self.study {
+                Some(study) => study.update_deck(deck, &cards).map(|_| ()),
+                None => Ok(()),
+            },
+            Some((Online::Models, list)) => match &mut self.ai {
+                Some(ai) if is_model_list(&list) => {
+                    let saved = cards::write(&ai.models_file, &list);
+                    ai.models = list;
+                    saved
+                }
+                _ => Ok(()),
+            },
+            None => Ok(()),
+        };
+        if let Err(err) = done {
+            eprintln!("{}: {err}", text().book_failed);
+        }
+    }
+
+    fn open_ai(&mut self) {
+        let Some(ai) = &self.ai else {
+            return;
+        };
+        if cards::is_old(&ai.models_file) && self.test.is_none() {
+            self.downloads.start(Online::Models);
+        }
+        self.ai_window.show(&ai.settings, &ai.models, "");
+        self.ai_window.open();
+    }
+
+    /// 设置窗口里换了服务或模型。
+    fn choose_model(&mut self) {
+        self.keep_prompt();
+        let Some(ai) = &mut self.ai else {
+            return;
+        };
+        let (provider, model) = self.ai_window.picked();
+        let provider = Provider::ALL[provider.min(1)];
+        if provider != ai.settings.provider {
+            ai.settings.provider = provider;
+            // 免得把一家的 token 贴给另一家。
+            self.ai_window.clear_key();
+            self.card.show_ai(&ai.settings);
+        } else if let Some(m) = provider.models(&ai.models).get(model) {
+            ai.settings.models[provider as usize].clone_from(&m.id);
+        }
+        ai.save();
+        self.ai_window.show(&ai.settings, &ai.models, "");
+    }
+
+    /// 展开或收起卡片最下面的讲解方式，下次还是这样。
+    fn fold(&mut self) {
+        if let Some(ai) = &mut self.ai {
+            ai.settings.folded = !ai.settings.folded;
+            ai.save();
+            self.card.show_ai(&ai.settings);
+        }
+    }
+
+    fn choose_style(&mut self, style: usize) {
+        self.keep_prompt();
+        let Some(ai) = &mut self.ai else {
+            return;
+        };
+        ai.settings.style = style.min(STYLES);
+        ai.save();
+        self.card.show_ai(&ai.settings);
+        self.ai_window.show(&ai.settings, &ai.models, "");
+        // 自己写的还是空的，先去写。
+        if ai.settings.style == STYLES && ai.settings.custom.is_empty() {
+            self.ai_window.open();
+        }
+    }
+
+    /// 记下用户自己写的讲法。
+    fn keep_prompt(&mut self) {
+        let Some(ai) = &mut self.ai else {
+            return;
+        };
+        if ai.settings.style != STYLES {
+            return;
+        }
+        let Some(written) = self.ai_window.take_edit() else {
+            return;
+        };
+        if written != ai.settings.custom {
+            ai.settings.custom = written;
+            ai.save();
+        }
+    }
+
+    /// 试一下贴上来的 token，能用就存进钥匙圈。没贴新的就试已经存着的。
+    fn test_key(&mut self) {
+        let Some(ai) = &mut self.ai else {
+            return;
+        };
+        let key = self.ai_window.key();
+        if key.is_empty() && !ai.settings.is_bound() {
+            self.ai_window.tell(text().ai_unbound);
+            return;
+        }
+        let Some(model) = ai.settings.model(&ai.models) else {
+            return;
+        };
+        let provider = ai.settings.provider;
+        let id = self.line.ask(Job {
+            provider,
+            model,
+            system: "Reply with the single word OK.".to_owned(),
+            turns: vec![Turn {
+                who: Who::User,
+                text: "OK?".to_owned(),
+            }],
+            new_key: (!key.is_empty()).then_some(key),
+        });
+        ai.testing = Some((id, provider));
+        self.ai_window.can_test(false);
+        self.ai_window.tell(text().ai_testing);
+    }
+
+    fn forget_key(&mut self) {
+        self.keep_prompt();
+        if let Some(ai) = &mut self.ai {
+            ai::forget(ai.settings.provider);
+            ai.settings.bound[ai.settings.provider as usize] = false;
+            ai.save();
+            self.card.show_ai(&ai.settings);
+            self.ai_window.show(&ai.settings, &ai.models, "");
+        }
+    }
+
+    /// 卡片上的“AI 详细说明”。解释过的直接拿出来，不再花钱。
+    fn explain(&mut self) {
+        self.keep_prompt();
+        if !self.ai.as_ref().is_some_and(|ai| ai.settings.is_bound()) {
+            self.open_ai();
+            return;
+        }
+        let current = self.study.as_ref().and_then(Study::current);
+        let (Some(ai), Some((speech, card))) = (&mut self.ai, current) else {
+            return;
+        };
+        let Some(model) = ai.settings.model(&ai.models) else {
+            return;
+        };
+        let system = ai.settings.system(text::lang());
+        let key = Explained::key(&model, &system, *speech, card);
+        ai.leave();
+        ai.talk = Talk::about(*speech, card);
+        if let Some(known) = ai.explained.get(&key).map(str::to_owned) {
+            ai.talk.add(Who::Ai, &known);
+            self.pet.brain.react(Reaction::Eureka);
+        } else {
+            let id = self.line.ask(Job {
+                provider: ai.settings.provider,
+                model: model.clone(),
+                system: system.clone(),
+                turns: ai.talk.outgoing(),
+                new_key: None,
+            });
+            ai.waiting = Some(id);
+            ai.explaining.push((id, key));
+        }
+        ai.system = system;
+        ai.model = model;
+        ai.asked = ai.settings.provider;
+        self.show_talk("");
+    }
+
+    /// 在解释下面接着问。
+    fn follow_up(&mut self) {
+        let Some(ai) = &mut self.ai else {
+            return;
+        };
+        let question = self.card.question();
+        if question.is_empty() || ai.waiting.is_some() {
+            return;
+        }
+        if question.chars().count() > LONGEST_QUESTION {
+            self.show_talk(text().ai_long);
+            return;
+        }
+        ai.talk.add(Who::User, &question);
+        // 整段对话用同一家、同一种讲法，中途改设置不影响它。
+        ai.waiting = Some(self.line.ask(Job {
+            provider: ai.asked,
+            model: ai.model.clone(),
+            system: ai.system.clone(),
+            turns: ai.talk.outgoing(),
+            new_key: None,
+        }));
+        self.card.set_question("");
+        self.show_talk("");
+    }
+
+    fn show_talk(&self, note: &str) {
+        if let Some(ai) = &self.ai {
+            let t = text();
+            let busy = ai.waiting.is_some();
+            let last = if busy { t.ai_thinking } else { note };
+            self.card.chat(&ai.talk.shown(t), last, busy);
+        }
+    }
+
+    fn receive_answers(&mut self) {
+        let Some((id, answer)) = self.line.answered() else {
+            return;
+        };
+        // 重画设置窗口前先收下正在写的讲法。
+        self.keep_prompt();
+        let t = text();
+        let Some(ai) = &mut self.ai else {
+            return;
+        };
+        if let Some((_, provider)) = ai.testing.take_if(|x| x.0 == id) {
+            self.ai_window.can_test(true);
+            let note = match &answer {
+                Ok(_) => {
+                    ai.settings.bound[provider as usize] = true;
+                    ai.save();
+                    self.card.show_ai(&ai.settings);
+                    self.ai_window.clear_key();
+                    String::new()
+                }
+                Err(why) => why.message(t),
+            };
+            // 测试时换到另一家去看了，就别把结果写在那边。
+            if provider == ai.settings.provider {
+                self.ai_window.show(&ai.settings, &ai.models, &note);
+            }
+            return;
+        }
+        // 卡片已经换掉也把解释留着，钱都花了。
+        let key = ai.explaining.iter().position(|x| x.0 == id);
+        if let Some((_, key)) = key.map(|i| ai.explaining.swap_remove(i))
+            && let Ok(words) = &answer
+            && let Err(err) = ai.explained.keep(key, words)
+        {
+            eprintln!("{}: {err}", t.book_failed);
+        }
+        if ai.waiting.take_if(|x| *x == id).is_none() {
+            return;
+        }
+        let note = match answer {
+            Ok(words) => {
+                ai.talk.add(Who::Ai, &words);
+                self.pet.brain.react(Reaction::Eureka);
+                String::new()
+            }
+            Err(why) => {
+                self.pet.brain.react(Reaction::Fail);
+                // 问题放回输入框，改一改或直接再发。
+                if let Some(question) = ai.talk.take_back() {
+                    self.card.set_question(&question);
+                }
+                why.message(t)
+            }
+        };
+        self.show_talk(&note);
     }
 
     fn wake_in(&self, wait: Duration) {
@@ -434,7 +1254,85 @@ fn list_screens(mtm: MainThreadMarker) -> (Flip, Vec<Screen>) {
     (flip, screens)
 }
 
-/// 只用来错开眨眼的时间。
+/// 系统设置里“朗读内容”那一页，在那里下载声音。
+const VOICE_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent";
+
+/// AI 解释用到的设置，以及现在这张卡的对话。
+struct Ai {
+    settings: Settings,
+    explained: Explained,
+    /// 模型表，以及它下载后存在哪里。
+    models: String,
+    models_file: PathBuf,
+    talk: Talk,
+    /// 这段对话开始时用的是哪一家、哪个模型和什么规则。
+    asked: Provider,
+    model: String,
+    system: String,
+    /// 对话正在等哪个回答。
+    waiting: Option<u64>,
+    /// 哪几个提问是单词的第一次解释，回来要存下。
+    explaining: Vec<(u64, String)>,
+    testing: Option<(u64, Provider)>,
+}
+
+impl Ai {
+    fn open(dir: &Path) -> Option<Self> {
+        let opened = Settings::open(dir.join("ai.json"))
+            .and_then(|s| Ok((s, Explained::open(dir.join("explained.json"))?)));
+        let (settings, explained) = opened
+            .inspect_err(|err| eprintln!("{}: {err}", text().book_failed))
+            .ok()?;
+        let models_file = dir.join("decks").join("models.tsv");
+        let models = std::fs::read_to_string(&models_file)
+            .ok()
+            .filter(|list| is_model_list(list));
+        Some(Self {
+            asked: settings.provider,
+            settings,
+            explained,
+            models: models.unwrap_or_else(|| MODELS.to_owned()),
+            models_file,
+            talk: Talk::default(),
+            model: String::new(),
+            system: String::new(),
+            waiting: None,
+            explaining: Vec::new(),
+            testing: None,
+        })
+    }
+
+    /// 换卡片了，不再等这段对话。
+    fn leave(&mut self) {
+        self.talk = Talk::default();
+        self.waiting = None;
+    }
+
+    fn save(&self) {
+        if let Err(err) = self.settings.save() {
+            eprintln!("{}: {err}", text().book_failed);
+        }
+    }
+}
+
+/// 打开用户的单词本。自检用临时目录，不碰真的那本。
+fn open_study() -> Option<Study> {
+    let dir = if SELF_TEST.get() {
+        std::env::temp_dir().join(format!("MoniCat-self-test-{}", std::process::id()))
+    } else {
+        PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/MoniCat")
+    };
+    match Study::open(dir, seed()) {
+        Ok(study) => Some(study),
+        Err(err) => {
+            eprintln!("{}: {err}", text().book_failed);
+            None
+        }
+    }
+}
+
+/// 只用来错开眨眼的时间和洗牌。
 fn seed() -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -476,6 +1374,7 @@ pub fn run(self_test: bool, skin: Skin) -> Result<(), String> {
     let app = NSApplication::sharedApplication(mtm);
     // 不占程序坞，也不会变成当前程序。
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    menu::install_shortcuts(mtm, &app);
     let delegate = Delegate::create(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
