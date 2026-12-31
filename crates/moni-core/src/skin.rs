@@ -11,10 +11,12 @@ pub enum Skin {
     Cat = 0,
     Frog = 1,
     Rabbit = 2,
+    /// 测试蛙：毛绒玩偶，像人一样站着。
+    Plush = 3,
 }
 
 impl Skin {
-    pub const ALL: [Self; 3] = [Self::Cat, Self::Frog, Self::Rabbit];
+    pub const ALL: [Self; 4] = [Self::Cat, Self::Frog, Self::Rabbit, Self::Plush];
 
     pub const fn to_code(self) -> u32 {
         self as u32
@@ -25,6 +27,7 @@ impl Skin {
             0 => Some(Self::Cat),
             1 => Some(Self::Frog),
             2 => Some(Self::Rabbit),
+            3 => Some(Self::Plush),
             _ => None,
         }
     }
@@ -35,24 +38,66 @@ impl Skin {
             Self::Cat => t.cat,
             Self::Frog => t.frog,
             Self::Rabbit => t.rabbit,
+            Self::Plush => t.plush,
         }
     }
 
-    /// 每帧：PNG 数据，左上角相对脚底中点的位置。
-    pub fn frames(self) -> &'static [(&'static [u8], i32, i32)] {
+    /// 每帧：PNG 数据，左上角相对脚底中点的位置。才艺排在其他画面后面。
+    pub fn frame(self, index: usize) -> (&'static [u8], i32, i32) {
+        let main = self.frames();
+        match index.checked_sub(main.len()) {
+            None => main[index],
+            Some(i) => self.tricks()[i],
+        }
+    }
+
+    pub fn count(self) -> usize {
+        self.frames().len() + self.tricks().len()
+    }
+
+    /// 这个角色自己的专属动作，依次是第几张、停多少毫秒。内容由素材脚本决定，可以没有。
+    pub const fn specials(self) -> &'static [&'static [(u8, u32)]] {
+        match self {
+            Self::Cat => crate::trick_frames::CAT_SPECIALS,
+            Self::Frog => crate::trick_frames::FROG_SPECIALS,
+            Self::Rabbit => crate::trick_frames::RABBIT_SPECIALS,
+            Self::Plush => crate::trick_frames::PLUSH_SPECIALS,
+        }
+    }
+
+    /// 眼珠能转多远，按 `Frame::eyes` 的几成算：眼白小的角色，眼珠不能转到外面去。
+    pub const fn gaze(self) -> f64 {
+        match self {
+            Self::Plush => 0.45,
+            _ => 1.0,
+        }
+    }
+
+    fn tricks(self) -> &'static [(&'static [u8], i32, i32)] {
+        match self {
+            Self::Cat => crate::trick_frames::cat(),
+            Self::Frog => crate::trick_frames::frog(),
+            Self::Rabbit => crate::trick_frames::rabbit(),
+            Self::Plush => crate::trick_frames::plush(),
+        }
+    }
+
+    fn frames(self) -> &'static [(&'static [u8], i32, i32)] {
         match self {
             Self::Cat => crate::frames::frames(),
             Self::Frog => crate::frog_frames::frames(),
             Self::Rabbit => crate::rabbit_frames::frames(),
+            Self::Plush => crate::plush_frames::frames(),
         }
     }
 
-    /// 托盘图标：猫由 s2-assets/tools/icon.py 生成，青蛙由 frog.py、兔子由 rabbit.py 生成。
+    /// 托盘图标：猫由 s2-assets/tools/icon.py 生成，青蛙由 frog.py、兔子由 rabbit.py、测试蛙由 plush.py 生成。
     pub const fn tray_png(self) -> &'static [u8] {
         match self {
             Self::Cat => include_bytes!("../assets/tray.png"),
             Self::Frog => include_bytes!("../assets/tray_frog.png"),
             Self::Rabbit => include_bytes!("../assets/tray_rabbit.png"),
+            Self::Plush => include_bytes!("../assets/tray_plush.png"),
         }
     }
 
@@ -61,6 +106,7 @@ impl Skin {
             "cat" => Some(Self::Cat),
             "frog" => Some(Self::Frog),
             "rabbit" => Some(Self::Rabbit),
+            "plush" => Some(Self::Plush),
             _ => None,
         }
     }
@@ -95,6 +141,7 @@ mod tests {
             Some((Skin::Frog, vec!["--self-test"]))
         );
         assert_eq!(start(&["--skin=rabbit"]), Some((Skin::Rabbit, vec![])));
+        assert_eq!(start(&["--skin=plush"]), Some((Skin::Plush, vec![])));
         assert_eq!(start(&["--skin=cat"]), Some((Skin::Cat, vec![])));
         assert_eq!(start(&["--skin", "dog"]), None);
         assert_eq!(start(&["--skin"]), None);

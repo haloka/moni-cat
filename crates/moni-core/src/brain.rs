@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 
 use crate::anime::Anime;
+use crate::skin::Skin;
+use crate::trick::Trick;
 use crate::vitals::{Mood, Relief};
 
 /// 移动多远换一帧跑步，以及最快多久换一帧。
@@ -34,6 +36,9 @@ const GROOM_IDLE_SEC: f64 = 5.0;
 const TILT_IDLE_SEC: f64 = 1.5;
 const TEARY_IDLE_SEC: f64 = 14.0;
 const AWAY_SEC: f64 = 300.0;
+/// 光标停这么久才有心思表演；演完隔多久再演。
+const TRICK_IDLE_SEC: f64 = 4.0;
+const TRICK_GAP_SEC: f64 = 25.0;
 /// 热多久就瘫下去；撑着的样子一次演多久、隔多久。
 const MELT_SEC: f64 = 25.0;
 const FULL_SECS: f64 = 12.0;
@@ -124,6 +129,10 @@ pub enum Frame {
     Full(u8),
     /// 动漫镜头，每个两张。
     Anime(Anime, u8),
+    /// 才艺。
+    Trick(Trick, u8),
+    /// 角色自己的专属动作，第几张。
+    Special(u8),
 }
 
 /// 梳理自己的几种动作。
@@ -200,6 +209,9 @@ impl Frame {
             Self::Hot(i) => 106 + i as usize,
             Self::Full(i) => 110 + i as usize,
             Self::Anime(a, i) => 114 + a as usize * 2 + i as usize,
+            // 130～134 是眼睛图层。
+            Self::Trick(what, i) => 135 + what.first() + i as usize,
+            Self::Special(i) => 135 + Trick::total() + i as usize,
         }
     }
 
@@ -281,6 +293,10 @@ pub enum Act {
     Relief(Relief),
     /// 动漫镜头。
     Anime(Anime),
+    /// 才艺。
+    Trick(Trick),
+    /// 角色自己的专属动作，第几个。
+    Special(u8),
 }
 
 /// 这一帧看到的情况，长度都是 DIP。
@@ -366,6 +382,12 @@ pub struct Brain {
     cried: bool,
     next_tilt: f64,
     next_glance: f64,
+    next_trick: f64,
+    /// 菜单里点到第几个才艺了；正在演的是不是菜单点的（演完之前不去追光标）。
+    trick_turn: usize,
+    performing: bool,
+    /// 现在是哪个角色，决定有哪些专属动作。
+    skin: Skin,
     /// 撑着的样子下次什么时候再演。
     full_again: f64,
 
@@ -424,6 +446,10 @@ impl Brain {
             cried: false,
             next_tilt: 6.0,
             next_glance: 20.0,
+            next_trick: 12.0,
+            trick_turn: 0,
+            performing: false,
+            skin: Skin::default(),
             full_again: 0.0,
             last_scoot: -1e9,
             rolled: false,
@@ -440,6 +466,7 @@ impl Brain {
             self.showing = false;
             self.caught &= act == Act::Surprised;
         }
+        self.performing &= matches!(act, Act::Trick(_) | Act::Special(_));
         match act {
             Act::Run => self.run_total = 0.0,
             Act::Happy => self.last_happy = self.clock,
@@ -475,6 +502,7 @@ impl Brain {
         ) || (self.act == Act::Innocent && self.idle > 0.1)
             || self.act == Act::Anime(Anime::Puff)
             || (matches!(self.act, Act::Anime(_)) && (self.showing || self.caught))
+            || self.performing
     }
 
     fn anime(&mut self, what: Anime) {
@@ -488,6 +516,67 @@ impl Brain {
         self.playlist = Anime::ALL.into();
         self.showing = true;
         self.next_in_show();
+    }
+
+    /// 告诉它现在是哪个角色；没换就什么也不做。
+    pub fn set_skin(&mut self, skin: Skin) {
+        if self.skin == skin {
+            return;
+        }
+        self.skin = skin;
+        self.trick_turn = 0;
+        // 上一个角色的专属动作，新角色不会。
+        if matches!(self.act, Act::Special(_)) {
+            self.go(Act::Sit);
+        }
+    }
+
+    /// 菜单里点了“表演才艺”：每点一次换下一个，先演专属的，再演通用的。
+    pub fn perform(&mut self) {
+        let own = self.skin.specials().len();
+        let turn = self.trick_turn % (own + Trick::ALL.len());
+        self.trick_turn = turn + 1;
+        self.start_trick(match turn.checked_sub(own) {
+            None => Act::Special(turn as u8),
+            Some(i) => Act::Trick(Trick::ALL[i]),
+        });
+        self.performing = true;
+    }
+
+    /// 自己想演的时候：有专属动作的，一半机会演专属的。
+    fn improvise(&mut self) {
+        let own = self.skin.specials().len();
+        let special = own > 0 && self.random() < 0.5;
+        let count = if special { own } else { Trick::ALL.len() };
+        let pick = ((self.random() * count as f64) as usize).min(count - 1);
+        self.start_trick(if special {
+            Act::Special(pick as u8)
+        } else {
+            Act::Trick(Trick::ALL[pick])
+        });
+    }
+
+    fn start_trick(&mut self, act: Act) {
+        let secs = match act {
+            Act::Special(i) => self.special_shot(i, f64::INFINITY).1,
+            Act::Trick(what) => what.secs(),
+            _ => 0.0,
+        };
+        self.next_trick = self.clock + secs + TRICK_GAP_SEC + TRICK_GAP_SEC * self.random();
+        self.go(act);
+    }
+
+    /// 专属动作第 `t` 秒是第几张，以及一共多少秒。
+    fn special_shot(&self, which: u8, t: f64) -> (u8, f64) {
+        let shots = self.skin.specials()[usize::from(which)];
+        let (mut now, mut end) = (shots[0].0, 0.0);
+        for &(frame, ms) in shots {
+            if t >= end {
+                now = frame;
+            }
+            end += f64::from(ms) / 1000.0;
+        }
+        (now, end)
     }
 
     fn next_in_show(&mut self) {
@@ -554,6 +643,8 @@ impl Brain {
                 | Act::Mood(_)
                 | Act::Relief(_)
                 | Act::Anime(_)
+                | Act::Trick(_)
+                | Act::Special(_)
                 | Act::Squat
                 | Act::Scoot
                 | Act::LookBack
@@ -665,6 +756,12 @@ impl Brain {
             Act::Anime(Anime::Teary) if self.idle < 0.1 && !self.showing => self.go(Act::Happy),
             Act::Anime(_) if t >= self.anime_secs => self.next_in_show(),
             Act::Anime(what) => self.push = what.walk(t) * dt,
+            Act::Trick(what) if t >= what.secs() => {
+                // 吹泡泡糖和飘完气球没什么可高兴的，其余演完得意一下。
+                let proud = !matches!(what, Trick::Gum | Trick::Balloon | Trick::Read);
+                self.go(if proud { Act::Happy } else { Act::Sit });
+            }
+            Act::Special(i) if t >= self.special_shot(i, t).1 => self.go(Act::Sit),
             Act::Happy if t >= 0.9 => self.go(Act::Sit),
             Act::Curious if t >= 1.4 => self.go(Act::Sit),
             Act::Surprised if t >= 0.4 && self.caught && self.anime_on => {
@@ -706,6 +803,10 @@ impl Brain {
                     && let Some(what) = self.whim(s)
                 {
                     self.anime(what);
+                    return;
+                }
+                if self.anime_on && self.idle >= TRICK_IDLE_SEC && self.clock >= self.next_trick {
+                    self.improvise();
                     return;
                 }
                 if self.idle < MISCHIEF_SEC {
@@ -812,6 +913,7 @@ impl Brain {
                 | Act::Relief(_)
         ) || matches!(self.act, Act::Anime(what)
             if what != Anime::Puff && !self.showing && !self.caught)
+            || (matches!(self.act, Act::Trick(_) | Act::Special(_)) && !self.performing)
     }
 
     fn scoot_frame(&self) -> u8 {
@@ -951,6 +1053,8 @@ impl Brain {
             Act::Dizzy => Frame::Dizzy,
             Act::Grumpy => Frame::Grumpy,
             Act::Anime(what) => what.frame(self.t),
+            Act::Trick(what) => what.frame(self.t),
+            Act::Special(i) => Frame::Special(self.special_shot(i, self.t).0),
             Act::Squat => Frame::Squat(((self.t / 0.4) as u32 % 2) as u8),
             Act::Scoot => Frame::Scoot(self.scoot_frame()),
             Act::LookBack => Frame::LookBack,
@@ -979,6 +1083,7 @@ impl Brain {
         };
         let hop = match self.act {
             Act::Anime(what) => what.lift(self.t),
+            Act::Trick(what) => what.lift(self.t),
             _ => 0.0,
         };
         self.lift + jump + hop
@@ -989,6 +1094,7 @@ impl Brain {
         match self.act {
             Act::Sleep => 0.03 * (self.clock * 2.0).sin(),
             Act::Anime(what) => what.breath(self.t),
+            Act::Trick(what) => what.breath(self.t),
             // 热得直喘；抖干身子；撑得慢慢起伏。
             Act::Mood(Mood::Hot) => 0.022 * (self.clock * 11.0).sin(),
             Act::Relief(Relief::Cooled) => 0.02 * (self.t * 42.0).sin() * (1.0 - self.t / 1.3),
@@ -1027,6 +1133,8 @@ impl Brain {
                 | Act::Stretch
                 | Act::Groom
                 | Act::Anime(_)
+                | Act::Trick(_)
+                | Act::Special(_)
         ) || self.lift > 0.0
     }
 
@@ -1038,7 +1146,7 @@ impl Brain {
     }
 }
 
-/// 全部 130 个画面，按 `index` 排列。
+/// 每个角色都有的画面（不含眼睛图层和专属动作），按 `index` 排列。
 #[cfg(test)]
 pub fn all_frames() -> Vec<Frame> {
     let mut v = Vec::new();
@@ -1080,6 +1188,11 @@ pub fn all_frames() -> Vec<Frame> {
         Anime::ALL
             .into_iter()
             .flat_map(|a| [Frame::Anime(a, 0), Frame::Anime(a, 1)]),
+    );
+    v.extend(
+        Trick::ALL
+            .into_iter()
+            .flat_map(|t| (0..t.count()).map(move |i| Frame::Trick(t, i))),
     );
     v
 }
@@ -1559,6 +1672,100 @@ mod tests {
         });
         w.sit(1.0, (60.0, 60.0));
         assert!(!w.brain.showing && !matches!(w.brain.act, Act::Anime(_)));
+    }
+
+    #[test]
+    fn asking_for_tricks_goes_through_all_of_them_even_if_the_cursor_moves() {
+        let mut w = World::new();
+        let moving = |_| Senses {
+            cursor_moved: 3.0,
+            chasing: true,
+            ..still((60.0, 60.0))
+        };
+        for what in Trick::ALL {
+            w.brain.perform();
+            assert_eq!(w.brain.act, Act::Trick(what));
+            w.run(what.secs() - 0.1, moving);
+            assert_eq!(w.brain.act, Act::Trick(what), "演完之前不去追");
+            assert!(!w.brain.can_play());
+            w.run(0.3, moving);
+            assert_eq!(w.brain.act, Act::Run, "演完就去追");
+        }
+        w.brain.perform();
+        assert_eq!(w.brain.act, Act::Trick(Trick::Wave), "从头再来");
+        // 演到一半被拎起来就停。
+        w.run(0.5, |_| Senses {
+            held: true,
+            ..Default::default()
+        });
+        w.sit(1.0, (60.0, 60.0));
+        assert!(!w.brain.performing && !matches!(w.brain.act, Act::Trick(_)));
+    }
+
+    #[test]
+    fn a_character_with_its_own_acts_shows_them_first_and_drops_them_when_swapped() {
+        let skin = Skin::ALL
+            .into_iter()
+            .find(|s| !s.specials().is_empty())
+            .unwrap();
+        let mut w = World::new();
+        w.brain.set_skin(skin);
+        for (i, shots) in skin.specials().iter().enumerate() {
+            w.brain.perform();
+            assert_eq!(w.brain.act, Act::Special(i as u8));
+            let mut seen = Vec::new();
+            for _ in 0..(30.0 / DT) as u32 {
+                if let Frame::Special(n) = w.brain.frame()
+                    && seen.last() != Some(&n)
+                {
+                    seen.push(n);
+                }
+                w.sit(DT, (60.0, 60.0));
+                if w.brain.act == Act::Sit {
+                    break;
+                }
+            }
+            let planned: Vec<u8> = shots.iter().map(|s| s.0).collect();
+            assert_eq!(seen, planned, "按登记的顺序演完");
+            assert_eq!(w.brain.act, Act::Sit);
+        }
+        w.brain.perform();
+        assert_eq!(w.brain.act, Act::Trick(Trick::Wave), "专属的演完接着通用的");
+        w.brain.set_skin(Skin::Cat);
+        w.brain.set_skin(skin);
+        w.brain.perform();
+        assert_eq!(w.brain.act, Act::Special(0));
+        w.brain.set_skin(Skin::Cat);
+        assert_eq!(w.brain.act, Act::Sit);
+        assert!(!w.brain.performing);
+    }
+
+    #[test]
+    fn bored_pets_do_tricks_on_their_own_but_drop_them_to_chase() {
+        let mut seen = BTreeSet::new();
+        for seed in 1..80u32 {
+            let mut w = World::new();
+            w.brain = Brain {
+                groom_on: false,
+                ..Brain::new(seed.wrapping_mul(2_654_435_761), 1.0)
+            };
+            // 刚启动不演；停了一阵才演。
+            w.sit(11.0, (60.0, 200.0));
+            assert!(!w.acts.iter().any(|a| matches!(a, Act::Trick(_))));
+            for _ in 0..(12.0 / DT) as u32 {
+                w.sit(DT, (60.0, 200.0));
+                if matches!(w.brain.act, Act::Trick(_)) {
+                    break;
+                }
+            }
+            if let Act::Trick(what) = w.brain.act {
+                seen.insert(what);
+                assert!(w.brain.can_play());
+                w.chase(0.1, (1.0, 0.0));
+                assert_eq!(w.brain.act, Act::Run, "自己演的，光标一动就去追");
+            }
+        }
+        assert_eq!(seen.len(), Trick::ALL.len(), "{seen:?}");
     }
 
     #[test]

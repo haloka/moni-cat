@@ -18,6 +18,8 @@ pub enum Action {
     Mood(bool),
     Lang(Lang),
     Show,
+    /// 演一个才艺，每次换下一个。
+    Trick,
     Scoot,
     Reset,
     Exit,
@@ -60,7 +62,7 @@ impl Options {
             Action::Play(on) => self.play == on,
             Action::Mood(on) => self.mood == on,
             Action::Lang(lang) => self.lang == lang,
-            Action::Show | Action::Scoot | Action::Reset | Action::Exit => false,
+            Action::Show | Action::Trick | Action::Scoot | Action::Reset | Action::Exit => false,
         }
     }
 }
@@ -108,6 +110,7 @@ pub fn entries(t: &Text) -> Vec<Entry> {
         ),
         Entry::Separator,
         Entry::Item(t.show_all, Action::Show),
+        Entry::Item(t.trick, Action::Trick),
         Entry::Item(t.scoot, Action::Scoot),
         Entry::Item(t.reset, Action::Reset),
         Entry::Item(t.exit, Action::Exit),
@@ -157,6 +160,7 @@ mod tests {
                     "on" => windows.push(t.on),
                     "off" => windows.push(t.off),
                     "show_all" => windows.push(t.show_all),
+                    "trick" => windows.push(t.trick),
                     "scoot" => windows.push(t.scoot),
                     "reset" => windows.push(t.reset),
                     "exit" => windows.push(t.exit),

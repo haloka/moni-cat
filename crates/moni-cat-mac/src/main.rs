@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         text::start(&args, moni_cat_mac::mac::system_lang()).and_then(|args| skin::start(&args))
     else {
         eprintln!(
-            "{}: moni-cat-mac [--lang zh | en | ja] [--skin cat | frog | rabbit] [--self-test]",
+            "{}: moni-cat-mac [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test]",
             text::text().usage
         );
         return ExitCode::from(2);
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         ["--self-test"] => true,
         _ => {
             eprintln!(
-                "{}: moni-cat-mac [--lang zh | en | ja] [--skin cat | frog | rabbit] [--self-test]",
+                "{}: moni-cat-mac [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test]",
                 t.usage
             );
             return ExitCode::from(2);

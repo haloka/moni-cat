@@ -47,7 +47,7 @@ fn main() -> ExitCode {
     let Some((skin, args)) = text::start(&args, system_lang()).and_then(|args| skin::start(&args))
     else {
         eprintln!(
-            "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit] [--self-test [play | mood]]",
+            "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood]]",
             text::text().usage
         );
         return ExitCode::from(2);
@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         ["--self-test", "mood"] => Some(Suite::Mood),
         _ => {
             eprintln!(
-                "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit] [--self-test [play | mood]]",
+                "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood]]",
                 t.usage
             );
             return ExitCode::from(2);

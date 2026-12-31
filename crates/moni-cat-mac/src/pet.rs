@@ -162,6 +162,7 @@ impl Pet {
         } else if !self.options.follow && !busy {
             self.follower.face(dt, cursor);
         }
+        self.brain.set_skin(self.options.skin);
         self.brain
             .update(dt, &self.senses(input, before, placed, relief));
         self.last_cursor = Some(cursor);
@@ -425,6 +426,7 @@ impl Pet {
             }
             Action::Lang(lang) => self.options.lang = lang,
             Action::Show => self.brain.show_all(),
+            Action::Trick => self.brain.perform(),
             Action::Scoot => self.brain.scoot(true),
             Action::Reset => {
                 // 跟随开着的话，放过去马上又会跑回来。

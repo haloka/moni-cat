@@ -68,6 +68,8 @@ pub enum MenuAction {
     Lang(Lang),
     Scoot,
     Show,
+    /// 演一个才艺，每次换下一个。
+    Trick,
     ResetToTaskbar,
     Exit,
 }
@@ -79,6 +81,7 @@ impl MenuAction {
             Self::ResetToTaskbar => 2,
             Self::Scoot => 3,
             Self::Show => 4,
+            Self::Trick => 5,
             Self::Follow(on) => 0x1_0000 + on as usize,
             Self::Size(v) => 0x2_0000 + v as usize,
             Self::Speed(v) => 0x3_0000 + v as usize,
@@ -96,6 +99,7 @@ impl MenuAction {
             (0, 2) => Some(Self::ResetToTaskbar),
             (0, 3) => Some(Self::Scoot),
             (0, 4) => Some(Self::Show),
+            (0, 5) => Some(Self::Trick),
             (1, 0 | 1) => Some(Self::Follow(low == 1)),
             (2, _) => Some(Self::Size(low)),
             (3, _) => Some(Self::Speed(low)),
@@ -227,7 +231,10 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
 
     header(&mut out, &mut y, t.skin);
     let skins = Skin::ALL.map(|s| (MenuAction::Skin(s), s.label(t), state.skin == s));
-    pills(&mut out, &mut y, &skins);
+    // 角色多了，一行两个才放得下名字。
+    for pair in skins.chunks(2) {
+        pills(&mut out, &mut y, pair);
+    }
     header(&mut out, &mut y, t.size);
     let sizes = SIZES.map(|(v, label)| (MenuAction::Size(v), label, state.size == v));
     pills(&mut out, &mut y, &sizes);
@@ -252,6 +259,7 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
 
     let plain = MenuItemVisual::Action { danger: false };
     row(&mut out, &mut y, MenuAction::Show, t.show_all, plain);
+    row(&mut out, &mut y, MenuAction::Trick, t.trick, plain);
     row(&mut out, &mut y, MenuAction::Scoot, t.scoot, plain);
     row(&mut out, &mut y, MenuAction::ResetToTaskbar, t.reset, plain);
     row(
@@ -1252,7 +1260,7 @@ mod tests {
         let layout = build_menu_layout(&STATE, Lang::Zh.text());
         assert_eq!(
             layout.items.len(),
-            2 + Skin::ALL.len() + SIZES.len() + SPEEDS.len() + 4 + Lang::ALL.len() + 4
+            2 + Skin::ALL.len() + SIZES.len() + SPEEDS.len() + 4 + Lang::ALL.len() + 5
         );
         for item in &layout.items {
             let r = item.rect_dip;
