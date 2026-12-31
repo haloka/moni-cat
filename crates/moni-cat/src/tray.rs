@@ -268,6 +268,22 @@ mod tests {
         }
     }
     #[test]
+    fn windows_draws_the_plush_icon_with_green_face_and_clear_corners() {
+        for side in [16, 20, 24, 32, 48] {
+            let colors = render_icon(Skin::Plush, side);
+            // 底是黑的，四角没画到就还是黑。
+            for i in [0, side - 1, side * (side - 1), side * side - 1] {
+                assert_eq!(colors[i as usize], [0, 0, 0], "{side}");
+            }
+            let green = |c: &&[u32; 3]| c[1] > 100 && c[1] > c[0] + 40 && c[1] > c[2] + 40;
+            assert!(
+                colors.iter().filter(green).count() >= (side * side / 5) as usize,
+                "{side} 没画出测试蛙"
+            );
+        }
+    }
+
+    #[test]
     fn windows_draws_the_rabbit_icon_with_cream_face_and_clear_corners() {
         for side in [16, 20, 24, 32, 48] {
             let colors = render_icon(Skin::Rabbit, side);

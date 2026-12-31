@@ -23,8 +23,8 @@ const LEVELS: f64 = 16.0;
 const STARS: usize = 5;
 const STAR_STEPS: f64 = 96.0;
 const STAR_BGR: [f32; 3] = [0.62, 0.91, 1.0];
-/// 从这里开始是只有眼睛的图层，不描边。
-const EYES_FROM: usize = 130;
+/// 这几张是只有眼睛的图层，不描边。
+const EYES: std::ops::Range<usize> = 130..135;
 
 /// 缩放好的一帧，带细边。
 struct Scaled {
@@ -79,7 +79,7 @@ fn spans(first: i32, count: usize, offset: f32, len: usize, k: f32) -> Vec<Vec<(
 }
 
 fn scale_frame(skin: Skin, index: usize, size_px: u32) -> Result<Scaled, String> {
-    let (bytes, off_x, off_y) = skin.frames()[index];
+    let (bytes, off_x, off_y) = skin.frame(index);
     let (sw, sh, src) = decode(bytes)?;
     let k = size_px as f32 / SOURCE_HEIGHT;
     let edge = (size_px as f32 / 110.0).round().max(1.0) as i32;
@@ -113,10 +113,10 @@ fn scale_frame(skin: Skin, index: usize, size_px: u32) -> Result<Scaled, String>
     }
 
     let solid = out.iter().map(|p| to_u8(p[3])).collect();
-    let rim = if index < EYES_FROM {
-        rim_mask(&out, w, h, edge)
-    } else {
+    let rim = if EYES.contains(&index) {
         vec![0.0; w * h]
+    } else {
+        rim_mask(&out, w, h, edge)
     };
     let bgra = out
         .iter()
@@ -213,7 +213,7 @@ fn to_u8(v: f32) -> u8 {
 
 /// 一次把所有帧都缩放好，多线程分摊，换大小或跨屏时不卡。
 fn scale_all(skin: Skin, size_px: u32) -> Result<Vec<Scaled>, String> {
-    let count = skin.frames().len();
+    let count = skin.count();
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
     let chunk = count.div_ceil(workers);
     std::thread::scope(|scope| {
@@ -366,7 +366,15 @@ impl Canvas {
                 bgra: std::mem::take(&mut self.bgra),
                 solid: std::mem::take(&mut self.solid),
             };
-            paint_shot(&self.frames, pose.shot, pose.gaze, size, place, &mut out);
+            paint_shot(
+                &self.frames,
+                pose.skin,
+                pose.shot,
+                pose.gaze,
+                size,
+                place,
+                &mut out,
+            );
             self.bgra = out.bgra;
             self.solid = out.solid;
             if let Some((center, turn)) = stars {
@@ -378,7 +386,7 @@ impl Canvas {
         for (layer, shot) in self.layers.iter_mut().zip([from, pose.shot]) {
             reset(&mut layer.bgra, area * 4);
             reset(&mut layer.solid, area);
-            paint_shot(&self.frames, shot, pose.gaze, size, place, layer);
+            paint_shot(&self.frames, pose.skin, shot, pose.gaze, size, place, layer);
         }
         let [old, new] = &self.layers;
         let t = f32::from(share) / LEVELS as f32;
@@ -425,6 +433,7 @@ fn over(dst: &mut [u8], src: [f32; 4]) {
 /// 画一个画面；眼睛单独一层的再把眼睛画上去。
 fn paint_shot(
     frames: &[Scaled],
+    skin: Skin,
     shot: Shot,
     gaze: (i8, i8),
     size: f32,
@@ -435,8 +444,11 @@ fn paint_shot(
         flip: shot.flip,
         ..place
     };
-    paint(&frames[shot.frame.index()], place, out);
+    // 刚换角色时，正在淡出的可能是上一个角色的专属动作，这个角色没有。
+    let sprite = frames.get(shot.frame.index()).unwrap_or(&frames[0]);
+    paint(sprite, place, out);
     if let Some((index, limits)) = shot.frame.eyes() {
+        let limits = limits.map(|v| v * skin.gaze());
         paint(
             &frames[index],
             Placement {
@@ -651,14 +663,28 @@ mod tests {
     #[test]
     fn frame_order_matches_the_asset_list() {
         let all = all_frames();
-        assert_eq!(all.len(), EYES_FROM);
         let eyes: Vec<usize> = all.iter().filter_map(|f| f.eyes()).map(|e| e.0).collect();
+        assert_eq!(eyes, EYES.collect::<Vec<_>>());
         for skin in Skin::ALL {
-            let count = skin.frames().len();
-            assert_eq!(eyes.len(), count - EYES_FROM, "{skin:?}");
-            assert!(eyes.iter().all(|i| (EYES_FROM..count).contains(i)));
+            // 专属动作排在最后，每一张都用得上。
+            let used: std::collections::BTreeSet<u8> = skin
+                .specials()
+                .iter()
+                .flat_map(|shots| shots.iter().map(|s| s.0))
+                .collect();
+            assert!(used.iter().copied().eq(0..used.len() as u8), "{skin:?}");
+            assert_eq!(
+                skin.count(),
+                all.len() + eyes.len() + used.len(),
+                "{skin:?}"
+            );
+            if let Some(&i) = used.last() {
+                assert_eq!(Frame::Special(i).index(), skin.count() - 1, "{skin:?}");
+            }
         }
-        for (i, f) in all.iter().enumerate() {
+        // 眼睛图层夹在中间，其余画面依次排开。
+        let places = (0..).filter(|i| !EYES.contains(i));
+        for (i, f) in places.zip(&all) {
             assert_eq!(f.index(), i, "{f:?}");
         }
     }
@@ -667,13 +693,16 @@ mod tests {
     fn no_frame_is_cut_off_by_the_canvas() {
         let mut c = Canvas::default();
         for (skin, size) in skins([56, 80, 120]) {
-            for frame in all_frames() {
+            let specials = skin.specials().iter().copied().flatten();
+            let specials = specials.map(|s| Frame::Special(s.0));
+            for frame in all_frames().into_iter().chain(specials) {
                 let lift = match frame {
                     Frame::Jump(1 | 2) => 0.42,
                     Frame::Held(_) => 0.14,
                     Frame::Hunt(2) => 0.30,
                     Frame::Anime(crate::anime::Anime::Puff, 0) => 0.28,
                     Frame::Trip(0 | 1) => 0.12,
+                    Frame::Trick(crate::trick::Trick::Balloon, _) => 0.18,
                     _ => 0.0,
                 };
                 for right in [true, false] {
@@ -732,6 +761,7 @@ mod tests {
         assert_ne!(cat, image(Skin::Frog));
         assert_ne!(cat, image(Skin::Rabbit));
         assert_ne!(image(Skin::Frog), image(Skin::Rabbit));
+        assert_ne!(image(Skin::Frog), image(Skin::Plush));
         assert_eq!(cat, image(Skin::Cat));
         for skin in Skin::ALL {
             assert_eq!(icon(skin.tray_png(), 16).unwrap().len(), 16 * 16 * 4);

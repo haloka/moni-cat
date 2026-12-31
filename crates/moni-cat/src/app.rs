@@ -309,6 +309,7 @@ impl App {
         } else if !self.follow_on && !busy {
             self.follower.face(dt, input.cursor);
         }
+        self.brain.set_skin(self.skin);
         self.brain
             .update(dt, &self.senses(input.cursor, before, placed, relief));
         self.last_cursor = Some(input.cursor);
@@ -684,6 +685,7 @@ impl App {
             }
             MenuAction::Scoot => self.brain.scoot(true),
             MenuAction::Show => self.brain.show_all(),
+            MenuAction::Trick => self.brain.perform(),
             MenuAction::ResetToTaskbar => {
                 // 跟随开着的话，放过去马上又会跑回来。
                 self.follow_on = false;

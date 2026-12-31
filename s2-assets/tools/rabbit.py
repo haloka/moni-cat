@@ -45,6 +45,11 @@ EARS = {
 class Fig:
     """一张画，先画的在后面。每一块都有自己的绒毛边和明暗，压在别的块上会落一点影子。"""
 
+    # 毛色、亮毛、暗处、描边、落在身上的影子；换角色时改这几个
+    base, light, shade, rim, cast = CREAM, LIGHT, SHADE, BROWN, (188, 146, 116)
+    dense, depth = 150, 9   # 毛有多密（越小越密），边上暗下去的范围
+    pile, glint = 1.0, (0.75, 0.45)     # 毛的长短，亮毛和暗毛有多明显
+
     def __init__(self, turn=None, fluff=1.0):
         self.px = np.zeros((H * SS, W * SS, 4), np.float32)     # 预乘
         self.turn = turn    # (圆心x, 圆心y, 角度)：整张画绕着转，只给滚成的球用
@@ -83,8 +88,9 @@ class Fig:
         rgb = np.broadcast_to(np.asarray(rgb, np.float32) / 255, a.shape[:2] + (3,))
         self.px[box] = self.px[box] * (1 - a) + np.dstack([rgb, np.ones(a.shape[:2], np.float32)]) * a
 
-    def blob(self, polys=(), strokes=(), fur=1.0, smooth=3.0, base=CREAM, fade=None, shadow=0.3):
+    def blob(self, polys=(), strokes=(), fur=1.0, smooth=3.0, base=None, fade=None, shadow=0.3):
         """一块毛茸茸的身体。fade 是 (x, y, 半径)：这附近不描边，和下面那块连成一片。"""
+        base = self.base if base is None else base
         m = self.mask(polys, strokes)
         ys, xs = np.where(m.any(1))[0], np.where(m.any(0))[0]
         pad = 36 * SS
@@ -101,13 +107,13 @@ class Fig:
         yy, xx = np.mgrid[:m.shape[0], :m.shape[1]].astype(np.float32)
         rows = np.where(m.any(1))[0]
         down = np.clip((yy - rows[0]) / max(rows[-1] - rows[0], 1), 0, 1)
-        dark = np.clip(0.55 * np.exp(-d / 9) + 0.34 * down**2, 0, 1)[..., None]
-        rgb = np.array(base) * (1 - dark) + np.array(SHADE) * dark
-        for tone, a in ((LIGHT, 0.75), (SHADE, 0.45)):
+        dark = np.clip(0.55 * np.exp(-d / self.depth) + 0.34 * down**2, 0, 1)[..., None]
+        rgb = np.array(base) * (1 - dark) + np.array(self.shade) * dark
+        for tone, a in zip((self.light, self.shade), self.glint):
             hair = (self._hair(m, d, (cx, cy), rng, fur) * a)[..., None]
             rgb = rgb * (1 - hair) + np.array(tone) * hair
         edge = np.clip(EDGE - d + 0.5, 0, 1)[..., None] * 0.92
-        rgb = rgb * (1 - edge) + np.array(BROWN) * edge
+        rgb = rgb * (1 - edge) + np.array(self.rim) * edge
         a = m.astype(np.float32)
         keep = np.ones_like(a)
         if fade:
@@ -118,7 +124,7 @@ class Fig:
         # 落在下面那块身上的影子
         cast = ndimage.gaussian_filter(np.roll(a, 5 * SS, 0), 5 * SS) * shadow * keep
         under = self.px[box][..., 3:]
-        self.px[box][..., :3] = self.px[box][..., :3] * (1 - cast[..., None]) + np.array((188, 146, 116)) / 255 * under * cast[..., None]
+        self.px[box][..., :3] = self.px[box][..., :3] * (1 - cast[..., None]) + np.array(self.cast) / 255 * under * cast[..., None]
         self._over(box, rgb, a * keep)
         self.last = np.zeros(self.px.shape[:2], bool)
         self.last[box] = m & (d > EDGE)
@@ -154,11 +160,11 @@ class Fig:
         draw = ImageDraw.Draw(im)
         ys, xs = np.where(d > 7)
         if len(ys):
-            for i in rng.integers(0, len(ys), int(len(ys) / (150 * SS * SS)) + 1):
+            for i in rng.integers(0, len(ys), int(len(ys) / (self.dense * SS * SS)) + 1):
                 p = np.array([xs[i], ys[i]], float)
                 v = p - center
                 v = v / (np.hypot(*v) + 30 * SS) + (0, 0.55)
-                v = v / np.hypot(*v) * rng.uniform(6, 12) * SS * min(fur, 1.2)
+                v = v / np.hypot(*v) * rng.uniform(6, 12) * SS * min(fur, 1.2) * self.pile
                 bend = np.array([-v[1], v[0]]) * rng.uniform(-0.18, 0.18)
                 draw.line([tuple(p), tuple(p + v * 0.5 + bend), tuple(p + v)], fill=int(rng.uniform(120, 255)), width=SS)
         a = ndimage.gaussian_filter(np.asarray(im, np.float32) / 255, 0.5 * SS)
@@ -850,6 +856,21 @@ class Pupils(Fig):
         self.drawing = False
 
 
+def save(a, path):
+    """裁掉空白存盘，返回左上角相对脚底中点的位置和文件大小。"""
+    a[a[..., 3] < 10] = 0
+    keep = a[..., 3] > 0
+    # 每个颜色分量留 6 位，和 pack.py 一样
+    q = np.minimum((a.astype(int) + 2) // 4 * 4, 255).astype(np.uint8)
+    q[a[..., 3] >= 250, 3] = 255
+    q[~keep] = 0
+    ys, xs = np.where(keep.any(1))[0], np.where(keep.any(0))[0]
+    assert ys[0] > 0 and xs[0] > 0 and ys[-1] < H - 1 and xs[-1] < W - 1, f"{path.stem} 画出界了"
+    box = (int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1)
+    Image.fromarray(q).crop(box).save(path, optimize=True)
+    return box[0] - FEET[0], box[1] - FEET[1], path.stat().st_size
+
+
 def render(name):
     global Fig
     if name.endswith("_eyes"):
@@ -862,18 +883,7 @@ def render(name):
         a = EYED[name]("face").finish()
     else:
         a = build(name).finish()
-    a[a[..., 3] < 10] = 0
-    keep = a[..., 3] > 0
-    # 每个颜色分量留 6 位，和 pack.py 一样
-    q = np.minimum((a.astype(int) + 2) // 4 * 4, 255).astype(np.uint8)
-    q[a[..., 3] >= 250, 3] = 255
-    q[~keep] = 0
-    ys, xs = np.where(keep.any(1))[0], np.where(keep.any(0))[0]
-    assert ys[0] > 0 and xs[0] > 0 and ys[-1] < H - 1 and xs[-1] < W - 1, f"{name} 画出界了"
-    box = (int(xs[0]), int(ys[0]), int(xs[-1]) + 1, int(ys[-1]) + 1)
-    path = OUT / f"{name}.png"
-    Image.fromarray(q).crop(box).save(path, optimize=True)
-    return name, box[0] - FEET[0], box[1] - FEET[1], path.stat().st_size
+    return name, *save(a, OUT / f"{name}.png")
 
 
 def tray():

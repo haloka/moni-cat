@@ -41,6 +41,8 @@ impl Shot {
             Frame::Scoot(_) => Frame::Scoot(0),
             Frame::Lick(_) => Frame::Lick(0),
             Frame::Groom(_) => Frame::Groom(0),
+            Frame::Trick(what, _) => Frame::Trick(what, 0),
+            Frame::Special(_) => Frame::Special(0),
             other => other,
         };
         self.flip == other.flip && clip(self.frame) == clip(other.frame)
@@ -78,7 +80,7 @@ fn bridge(from: Shot, to: Shot) -> Bridge {
         Frame::PatSide(_) | Frame::PatDown(_) | Frame::PatUp(_) => None,
         Frame::Back | Frame::BackQuarter | Frame::Pet(_) | Frame::Belly(_) => None,
         Frame::Lick(_) | Frame::Groom(_) | Frame::Hot(_) | Frame::Full(_) => None,
-        Frame::Anime(..) => None,
+        Frame::Anime(..) | Frame::Trick(..) | Frame::Special(_) => None,
         Frame::Hunt(_) | Frame::Arch(_) | Frame::Dash(_) | Frame::Trip(_) | Frame::Ball(_) => None,
         f if resting(f) => None,
         // 其余表情都是正脸坐姿。
@@ -93,6 +95,7 @@ fn bridge(from: Shot, to: Shot) -> Bridge {
         (_, Frame::Jump(_)) => plan(vec![], 0.05, 0.0),
 
         (_, Frame::Lick(_) | Frame::Groom(_)) => plan(vec![], 0.12, -0.03),
+        (_, Frame::Trick(..) | Frame::Special(_)) => plan(vec![], 0.12, 0.05),
         // 动漫镜头：换第二张时带一点弹性，像“突然变脸”。
         (Frame::Anime(a, _), Frame::Anime(b, _)) if a == b => match a {
             Anime::Puff => plan(vec![], 0.03, -0.08),
