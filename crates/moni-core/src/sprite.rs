@@ -730,6 +730,8 @@ mod tests {
         };
         let cat = image(Skin::Cat);
         assert_ne!(cat, image(Skin::Frog));
+        assert_ne!(cat, image(Skin::Rabbit));
+        assert_ne!(image(Skin::Frog), image(Skin::Rabbit));
         assert_eq!(cat, image(Skin::Cat));
         for skin in Skin::ALL {
             assert_eq!(icon(skin.tray_png(), 16).unwrap().len(), 16 * 16 * 4);

@@ -10,6 +10,7 @@ mod frog_frames;
 pub mod geometry;
 pub mod manners;
 pub mod play;
+mod rabbit_frames;
 pub mod skin;
 pub mod smear;
 pub mod sprite;

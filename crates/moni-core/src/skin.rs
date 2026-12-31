@@ -10,10 +10,11 @@ pub enum Skin {
     #[default]
     Cat = 0,
     Frog = 1,
+    Rabbit = 2,
 }
 
 impl Skin {
-    pub const ALL: [Self; 2] = [Self::Cat, Self::Frog];
+    pub const ALL: [Self; 3] = [Self::Cat, Self::Frog, Self::Rabbit];
 
     pub const fn to_code(self) -> u32 {
         self as u32
@@ -23,6 +24,7 @@ impl Skin {
         match code {
             0 => Some(Self::Cat),
             1 => Some(Self::Frog),
+            2 => Some(Self::Rabbit),
             _ => None,
         }
     }
@@ -32,6 +34,7 @@ impl Skin {
         match self {
             Self::Cat => t.cat,
             Self::Frog => t.frog,
+            Self::Rabbit => t.rabbit,
         }
     }
 
@@ -40,14 +43,16 @@ impl Skin {
         match self {
             Self::Cat => crate::frames::frames(),
             Self::Frog => crate::frog_frames::frames(),
+            Self::Rabbit => crate::rabbit_frames::frames(),
         }
     }
 
-    /// 托盘图标：猫由 s2-assets/tools/icon.py 生成，青蛙由 frog.py 生成。
+    /// 托盘图标：猫由 s2-assets/tools/icon.py 生成，青蛙由 frog.py、兔子由 rabbit.py 生成。
     pub const fn tray_png(self) -> &'static [u8] {
         match self {
             Self::Cat => include_bytes!("../assets/tray.png"),
             Self::Frog => include_bytes!("../assets/tray_frog.png"),
+            Self::Rabbit => include_bytes!("../assets/tray_rabbit.png"),
         }
     }
 
@@ -55,6 +60,7 @@ impl Skin {
         match name {
             "cat" => Some(Self::Cat),
             "frog" => Some(Self::Frog),
+            "rabbit" => Some(Self::Rabbit),
             _ => None,
         }
     }
@@ -88,6 +94,7 @@ mod tests {
             start(&["--skin", "frog", "--self-test"]),
             Some((Skin::Frog, vec!["--self-test"]))
         );
+        assert_eq!(start(&["--skin=rabbit"]), Some((Skin::Rabbit, vec![])));
         assert_eq!(start(&["--skin=cat"]), Some((Skin::Cat, vec![])));
         assert_eq!(start(&["--skin", "dog"]), None);
         assert_eq!(start(&["--skin"]), None);
