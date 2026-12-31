@@ -1,0 +1,7 @@
+word	model	name
+google	gemini-3.5-flash-lite	Gemini 3.5 Flash-Lite
+google	gemini-3.8-flash	Gemini 3.8 Flash
+google	gemini-4-hydrogen	Gemini Hydrogen
+openai	gpt-6-luna	GPT-6 Luna
+openai	gpt-6.1-terra	GPT-6.1 Terra
+openai	gpt-6.2-sol	GPT-6.2 Sol

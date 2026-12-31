@@ -299,6 +299,25 @@ pub enum Act {
     Special(u8),
 }
 
+/// 用户在单词卡上做了什么，角色跟着有反应。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reaction {
+    /// 卡片打开了：挥手。
+    Greet,
+    /// 看看用户在弄什么：开始滑卡片、去查字典。
+    Look,
+    /// 保存：开心。
+    Keep,
+    /// 不要：傲娇地扭头。
+    Drop,
+    /// 从单词本移出去：挥手告别。
+    Farewell,
+    /// AI 答好了：星星眼。
+    Eureka,
+    /// AI 没答上来：晕了。
+    Fail,
+}
+
 /// 这一帧看到的情况，长度都是 DIP。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Senses {
@@ -386,6 +405,8 @@ pub struct Brain {
     /// 菜单里点到第几个才艺了；正在演的是不是菜单点的（演完之前不去追光标）。
     trick_turn: usize,
     performing: bool,
+    /// 陪着用户做的事，一直做到叫停：听发音、等 AI 时看书。
+    company: Option<Trick>,
     /// 现在是哪个角色，决定有哪些专属动作。
     skin: Skin,
     /// 撑着的样子下次什么时候再演。
@@ -449,6 +470,7 @@ impl Brain {
             next_trick: 12.0,
             trick_turn: 0,
             performing: false,
+            company: None,
             skin: Skin::default(),
             full_again: 0.0,
             last_scoot: -1e9,
@@ -541,6 +563,62 @@ impl Brain {
             Some(i) => Act::Trick(Trick::ALL[i]),
         });
         self.performing = true;
+    }
+
+    /// 喂了一个单词：吃掉。
+    pub fn eat(&mut self) {
+        self.start_trick(Act::Trick(Trick::Snack));
+        self.performing = true;
+    }
+
+    /// 单词卡上有动静。睡着了也会醒来看；被拎着、在空中、正追着跑时顾不上。
+    pub fn react(&mut self, to: Reaction) {
+        let resting = matches!(self.act, Act::Loaf | Act::Drowsy | Act::Sleep | Act::Yawn);
+        if !(self.can_play() || resting || self.performing) {
+            return;
+        }
+        self.idle = 0.0;
+        self.drift = 0.0;
+        match to {
+            Reaction::Greet | Reaction::Farewell => self.start_trick(Act::Trick(Trick::Wave)),
+            Reaction::Look => self.go(Act::Curious),
+            Reaction::Keep => self.go(Act::Happy),
+            Reaction::Drop => {
+                self.anime(Anime::Tsun);
+                self.anime_secs = 1.8;
+            }
+            Reaction::Eureka => self.anime(Anime::Tilt),
+            Reaction::Fail => self.go(Act::Dizzy),
+        }
+    }
+
+    /// 陪用户做一件事，做到传 `None` 为止。每帧叫一次。
+    pub fn accompany(&mut self, what: Option<Trick>) {
+        if self.company != what
+            && let Some(old) = self.company
+            && self.act == Act::Trick(old)
+        {
+            self.go(Act::Sit);
+        }
+        self.company = what;
+    }
+
+    /// 有事要陪就陪着。先把刚才的反应演完；返回这一帧是不是正陪着。
+    fn keep_company(&mut self) -> bool {
+        let Some(what) = self.company else {
+            return false;
+        };
+        self.idle = 0.0;
+        self.drift = 0.0;
+        if self.act != Act::Trick(what) {
+            let reacting = matches!(self.act, Act::Happy | Act::Curious | Act::Anime(_));
+            let resting = matches!(self.act, Act::Loaf | Act::Drowsy | Act::Sleep);
+            if reacting || !(self.can_play() || resting) {
+                return false;
+            }
+            self.go(Act::Trick(what));
+        }
+        true
     }
 
     /// 自己想演的时候：有专属动作的，一半机会演专属的。
@@ -711,6 +789,10 @@ impl Brain {
         // 睡着时太热也会热醒，瘫在那里。
         if s.mood == Mood::Hot && matches!(self.act, Act::Loaf | Act::Drowsy | Act::Sleep) {
             self.go(Act::Mood(Mood::Hot));
+        }
+
+        if self.keep_company() {
+            return;
         }
 
         let t = self.t;
@@ -1700,6 +1782,60 @@ mod tests {
         });
         w.sit(1.0, (60.0, 60.0));
         assert!(!w.brain.performing && !matches!(w.brain.act, Act::Trick(_)));
+    }
+
+    #[test]
+    fn pets_respond_to_what_happens_on_the_card() {
+        for (to, act) in [
+            (Reaction::Greet, Act::Trick(Trick::Wave)),
+            (Reaction::Look, Act::Curious),
+            (Reaction::Keep, Act::Happy),
+            (Reaction::Drop, Act::Anime(Anime::Tsun)),
+            (Reaction::Farewell, Act::Trick(Trick::Wave)),
+            (Reaction::Eureka, Act::Anime(Anime::Tilt)),
+            (Reaction::Fail, Act::Dizzy),
+        ] {
+            let mut w = World::new();
+            w.brain.react(to);
+            assert_eq!(w.brain.act, act);
+            w.sit(0.3, (60.0, 60.0));
+            assert_eq!(w.brain.act, act, "{to:?} 一闪就没了");
+            w.sit(8.0, (60.0, 60.0));
+            assert_ne!(w.brain.act, act, "{to:?} 停不下来");
+            // 睡着时也会醒来看。
+            w.brain.go(Act::Sleep);
+            w.brain.react(to);
+            assert_eq!(w.brain.act, act);
+            // 被拎着时顾不上。
+            w.brain.go(Act::Held);
+            w.brain.react(to);
+            assert_eq!(w.brain.act, Act::Held);
+        }
+    }
+
+    #[test]
+    fn pets_keep_company_until_told_to_stop() {
+        let mut w = World::new();
+        let with = |w: &mut World, secs: f64, what| {
+            for _ in 0..(secs / DT) as u32 {
+                w.brain.accompany(what);
+                w.sit(DT, (60.0, 60.0));
+            }
+            w.brain.act
+        };
+        let (read, music) = (Some(Trick::Read), Some(Trick::Music));
+        // 比平时演一遍久得多。
+        assert_eq!(with(&mut w, 30.0, music), Act::Trick(Trick::Music));
+        assert_eq!(with(&mut w, 1.0, read), Act::Trick(Trick::Read));
+        // 中间的反应先演完再接着陪。
+        w.brain.react(Reaction::Keep);
+        assert_eq!(with(&mut w, 0.3, read), Act::Happy);
+        assert_eq!(with(&mut w, 2.0, read), Act::Trick(Trick::Read));
+        assert_eq!(with(&mut w, 0.1, None), Act::Sit);
+        // 要追光标就先去追。
+        with(&mut w, 1.0, music);
+        w.chase(0.5, (1.0, 0.0));
+        assert_eq!(w.brain.act, Act::Run);
     }
 
     #[test]

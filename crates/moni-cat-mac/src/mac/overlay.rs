@@ -90,12 +90,12 @@ impl Overlay {
         panel.setCanHide(false);
         panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         panel.setLevel(NSStatusWindowLevel);
-        // 所有桌面空间都有它；别的程序全屏时不跟过去，和 Windows 版全屏时藏起来一致。
+        // 所有桌面空间都有它；别的程序全屏时也跟过去，站在最上面。
         panel.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary
                 | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::FullScreenNone,
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
 
         // 先给图层再打开图层支持，这样图层归我们管，AppKit 不会重画它。
@@ -121,7 +121,7 @@ impl Overlay {
         self.panel.windowNumber()
     }
 
-    /// 在屏幕上看得见。被全屏程序盖住、锁屏时为假。
+    /// 在屏幕上看得见。锁屏、熄屏时为假。
     pub fn is_visible(&self) -> bool {
         self.panel
             .occlusionState()

@@ -11,6 +11,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 moni-core = { path = "crates/moni-core" }
 png = { version = "0.18.1" }
+serde_json = "1"
 # 功能都列在这里：各子项目各列各的话，这个大库会按不同组合重复编好几份。
 windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_Foundation",

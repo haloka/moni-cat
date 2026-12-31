@@ -1,5 +1,6 @@
 //! 菜单内容：项目与 Windows 版 `menu.rs` 一致，文字共用 `moni_core::text`；这里不碰 AppKit。
 
+use moni_core::cards::{Deck, Pace};
 use moni_core::skin::Skin;
 use moni_core::text::{self, Lang, Text};
 
@@ -17,6 +18,20 @@ pub enum Action {
     Play(bool),
     Mood(bool),
     Lang(Lang),
+    /// 抽一张单词卡。
+    Draw,
+    /// 翻自己的单词本。
+    Book,
+    /// 把剪贴板里的单词放进单词本。
+    Feed,
+    /// 换词库，并抽一张。
+    Deck(Deck),
+    /// 打开 AI 设置窗口。
+    AiSettings,
+    /// 去系统设置下载声音。
+    Voices,
+    /// 多久跳出一张卡。
+    Pace(Pace),
     Show,
     /// 演一个才艺，每次换下一个。
     Trick,
@@ -35,6 +50,8 @@ pub struct Options {
     pub play: bool,
     pub mood: bool,
     pub lang: Lang,
+    pub deck: Deck,
+    pub pace: Pace,
 }
 
 impl Default for Options {
@@ -47,6 +64,8 @@ impl Default for Options {
             play: true,
             mood: true,
             lang: text::lang(),
+            deck: Deck::default(),
+            pace: Pace::default(),
         }
     }
 }
@@ -62,7 +81,18 @@ impl Options {
             Action::Play(on) => self.play == on,
             Action::Mood(on) => self.mood == on,
             Action::Lang(lang) => self.lang == lang,
-            Action::Show | Action::Trick | Action::Scoot | Action::Reset | Action::Exit => false,
+            Action::Deck(deck) => self.deck == deck,
+            Action::Pace(pace) => self.pace == pace,
+            Action::Draw
+            | Action::Book
+            | Action::Feed
+            | Action::AiSettings
+            | Action::Voices
+            | Action::Show
+            | Action::Trick
+            | Action::Scoot
+            | Action::Reset
+            | Action::Exit => false,
         }
     }
 }
@@ -78,7 +108,7 @@ pub enum Entry {
 
 pub fn entries(t: &Text) -> Vec<Entry> {
     let switch = |action: fn(bool) -> Action| vec![(t.on, action(true)), (t.off, action(false))];
-    vec![
+    let mut all = vec![
         Entry::Header(t.follow_mode),
         Entry::Item(t.stay, Action::Follow(false)),
         Entry::Item(t.chase, Action::Follow(true)),
@@ -109,11 +139,39 @@ pub fn entries(t: &Text) -> Vec<Entry> {
                 .to_vec(),
         ),
         Entry::Separator,
+    ];
+    all.extend(learning(t));
+    all.extend([
+        Entry::Separator,
         Entry::Item(t.show_all, Action::Show),
         Entry::Item(t.trick, Action::Trick),
         Entry::Item(t.scoot, Action::Scoot),
         Entry::Item(t.reset, Action::Reset),
         Entry::Item(t.exit, Action::Exit),
+    ]);
+    all
+}
+
+/// 单词卡的几项，目前只有 Mac 版有。
+fn learning(t: &Text) -> [Entry; 7] {
+    [
+        Entry::Item(t.draw_card, Action::Draw),
+        Entry::Item(t.word_book, Action::Book),
+        Entry::Item(t.feed_word, Action::Feed),
+        Entry::Group(
+            t.pace,
+            std::iter::zip(t.paces, Pace::ALL)
+                .map(|(name, pace)| (name, Action::Pace(pace)))
+                .collect(),
+        ),
+        Entry::Group(
+            t.decks,
+            std::iter::zip(t.deck_names, Deck::ALL)
+                .map(|(name, deck)| (name, Action::Deck(deck)))
+                .collect(),
+        ),
+        Entry::Item(t.ai_settings, Action::AiSettings),
+        Entry::Item(t.better_voice, Action::Voices),
     ]
 }
 
@@ -170,6 +228,9 @@ mod tests {
             }
             let mut ours = Vec::new();
             for entry in entries(t) {
+                if learning(t).contains(&entry) {
+                    continue;
+                }
                 match entry {
                     Entry::Header(s) | Entry::Item(s, _) => ours.push(s),
                     Entry::Group(s, items) => {
