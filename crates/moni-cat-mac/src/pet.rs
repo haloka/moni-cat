@@ -610,6 +610,10 @@ mod tests {
         assert_eq!(p.options.skin, Skin::Frog);
         let frog = p.paint().unwrap().image.unwrap().bgra;
         assert_ne!(cat, frog);
+        p.act(Action::Skin(Skin::Rabbit));
+        let rabbit = p.paint().unwrap().image.unwrap().bgra;
+        assert_ne!(cat, rabbit);
+        assert_ne!(frog, rabbit);
         p.act(Action::Skin(Skin::Cat));
         assert_eq!(p.options.skin, Skin::Cat);
 

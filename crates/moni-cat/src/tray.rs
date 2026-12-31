@@ -267,4 +267,19 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn windows_draws_the_rabbit_icon_with_cream_face_and_clear_corners() {
+        for side in [16, 20, 24, 32, 48] {
+            let colors = render_icon(Skin::Rabbit, side);
+            // 底是黑的，四角没画到就还是黑。
+            for i in [0, side - 1, side * (side - 1), side * side - 1] {
+                assert_eq!(colors[i as usize], [0, 0, 0], "{side}");
+            }
+            let cream = |c: &&[u32; 3]| c[0] > 190 && c[1] > 170 && c[2] > 140;
+            assert!(
+                colors.iter().filter(cream).count() >= (side * side / 8) as usize,
+                "{side} 没画出兔子"
+            );
+        }
+    }
 }
