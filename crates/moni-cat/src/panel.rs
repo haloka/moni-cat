@@ -96,6 +96,9 @@ pub enum Do {
     Page,
     Test,
     Forget,
+    /// 动物园：加入房间；退出房间，真为连战绩一起删。
+    ZooJoin,
+    ZooLeave(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]

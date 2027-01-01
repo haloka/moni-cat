@@ -138,6 +138,13 @@ pub struct Peer {
     pub count: Count,
 }
 
+impl Me {
+    /// 上次发射是什么时候。
+    pub fn shot_time(&self) -> f64 {
+        self.shot_at
+    }
+}
+
 impl Peer {
     pub fn fights(&self) -> bool {
         self.state.flags.has(Flags::FIGHT)

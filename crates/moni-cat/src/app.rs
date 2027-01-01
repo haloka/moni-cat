@@ -22,7 +22,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_RBUTTON,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
+    VK_MENU, VK_RBUTTON, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWLP_USERDATA,
@@ -32,22 +33,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     QS_ALLINPUT, RegisterClassW, SM_SWAPBUTTON, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW,
     SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CANCELMODE,
     WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_QUIT, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::card::copied;
 use crate::cardtest::CardTest;
 use crate::layered::LayeredSurface;
 use crate::learn::Desk;
-use crate::menu::{ContextMenuPopup, MenuAction, MenuState, SIZES, SPEEDS};
+use crate::menu::{Act as ZooAct, ContextMenuPopup, MenuAction, MenuState, SIZES, SPEEDS};
 use crate::mouse;
 use crate::panel::Do;
 use crate::selftest::{SelfTest, Suite};
 use crate::trail::Trail;
 use crate::tray::TrayIcon;
 use crate::typing::Typing;
+use crate::zoo::{Around, Battle, Zoo, options};
 use crate::{WM_APP_MENU_ACTION, WM_APP_TRAY_ICON};
 use moni_core::anime::Anime;
 use moni_core::brain::{Act, Brain, Frame, SCOOT_DIP, Senses, View};
@@ -137,6 +140,10 @@ pub struct App {
     pub quit: bool,
     /// 单词卡。
     pub desk: Desk,
+    /// 动物园。
+    pub zoo: Zoo,
+    /// 应战时自己的猫照对局的样子画。
+    battle: Option<Battle>,
     /// 单词卡的自检。
     card_test: Option<CardTest>,
     pub self_test: Option<SelfTest>,
@@ -175,6 +182,8 @@ impl App {
                 &monitors,
             ),
             desk: Desk::new(self_test.is_some())?,
+            zoo: Zoo::new(instance, self_test.is_some()),
+            battle: None,
             card_test: (self_test == Some(Suite::Cards)).then(CardTest::default),
             self_test: self_test.map(|suite| SelfTest::new(suite, &monitors)),
             monitors,
@@ -260,6 +269,7 @@ impl App {
         }
         if self.fullscreen {
             self.hide();
+            self.battle = self.zoo_on(dt, None);
             self.study_on(dt, false, true);
             // 卡片还开着就照常走，滑动和念单词不会变慢。
             return Some(if self.desk.card.is_open() {
@@ -270,6 +280,7 @@ impl App {
         }
         // 锁屏、UAC 桌面上读不到光标，保持原样。
         let Some(input) = self.read_input() else {
+            self.battle = self.zoo_on(dt, None);
             return Some(ENV_POLL.as_millis() as u32);
         };
 
@@ -314,7 +325,9 @@ impl App {
         self.read_system(now);
         let relief = self.vitals.update(dt, &self.reading);
         self.follower.boost = self.play.boost() * self.vitals.mood().speed();
-        if self.play.holds_cat() {
+        if self.zoo.is_fighting() {
+            // 应战时归对局管。
+        } else if self.play.holds_cat() {
             self.coast(dt);
         } else if self.follow_on && !busy && !self.brain.blocks_chase() && !self.manners.is_hidden()
         {
@@ -334,12 +347,20 @@ impl App {
             .update(dt, &self.senses(input.cursor, before, placed, relief));
         self.last_cursor = Some(input.cursor);
         self.scoot(was, input.cursor);
-        let (frame, facing) = self.play.frame().unwrap_or((self.brain.frame(), None));
+        let (mut frame, facing) = self.play.frame().unwrap_or((self.brain.frame(), None));
+        let mut right = facing.unwrap_or(self.follower.face_right);
+        let mut snap = self.play.is_snappy();
+        self.battle = self.zoo_on(dt, Some((&input, frame)));
+        if let Some(b) = self.battle {
+            self.follower.place(b.at, &self.monitors);
+            self.follower.face_right = b.right;
+            (frame, right, snap) = (b.frame, b.right, b.snap);
+        }
         self.stage.update(
             dt,
-            Shot::new(frame, facing.unwrap_or(self.follower.face_right)),
+            Shot::new(frame, right),
             self.seen_from_eyes(input.cursor),
-            self.play.is_snappy(),
+            snap,
         );
         self.present();
 
@@ -348,7 +369,11 @@ impl App {
             input.cursor.1 - self.origin.1,
         );
         // 隐去的时候看不见它，不能把点击接走。
-        let ready = !self.manners.is_hidden() && (!self.follow_on || input.ctrl);
+        let mut ready = !self.manners.is_hidden() && (!self.follow_on || input.ctrl);
+        if self.battle.is_some() {
+            // 应战时点得穿，只有按住 Ctrl 才能点到它开菜单；加上 Alt 就是发射。
+            ready = input.ctrl && !key_down(VK_MENU);
+        }
         let catch = self.is_held() || (over_cat && ready);
         self.set_pass_through(!catch);
         let fading = self.trail.tick();
@@ -364,6 +389,11 @@ impl App {
         {
             return None;
         }
+        let pace = match self.zoo.pace() {
+            Some(None) => return None,
+            Some(Some(ms)) => ms,
+            None => u32::MAX,
+        };
         let side = self.canvas.side as i32;
         let near = RectI32::new(
             self.origin.0,
@@ -372,7 +402,7 @@ impl App {
             self.origin.1 + side,
         )
         .contains(input.cursor.0, input.cursor.1);
-        Some(if near { NEAR_WAIT_MS } else { IDLE_WAIT_MS })
+        Some(if near { NEAR_WAIT_MS } else { IDLE_WAIT_MS }.min(pace))
     }
 
     /// 不挡字：打字时隐去并停在原地，光标在文字上时离远一点并变淡。
@@ -443,6 +473,33 @@ impl App {
         }
     }
 
+    /// 动物园走一帧。没有输入是全屏或者锁屏：整个不显示，也打不到。
+    fn zoo_on(&mut self, dt: f64, seen: Option<(&Input, Frame)>) -> Option<Battle> {
+        let f = &self.follower;
+        let cursor = match seen {
+            Some((input, _)) => input.cursor,
+            None => self.last_cursor.unwrap_or(self.canvas_center()),
+        };
+        let input = seen.map(|(input, _)| input);
+        let touched = |i: &Input| i.touch.left > 0 || i.touch.right > 0 || i.touch.wheel != 0.0;
+        let around = Around {
+            dt,
+            cursor,
+            ctrl: input.is_some_and(|i| i.ctrl),
+            alt: input.is_some() && self.self_test.is_none() && key_down(VK_MENU),
+            keys: input.map_or(0, |i| i.keys),
+            touched: input.is_some_and(touched),
+            away: input.is_none() || self.is_held() || self.menu.is_visible(),
+            hidden: input.is_none(),
+            at: f.center,
+            frame: seen.map_or(Frame::default(), |(_, frame)| frame),
+            left: !f.face_right,
+            lift: self.brain.lift() + self.play.lift(),
+            skin: self.skin,
+        };
+        self.zoo.tick(&around, &self.monitors, self.hwnd)
+    }
+
     fn scene(&self, input: &Input, busy: bool) -> Scene {
         let f = &self.follower;
         let at = (f64::from(input.cursor.0), f64::from(input.cursor.1));
@@ -459,7 +516,7 @@ impl App {
             size: f.size_dip,
             face_right: f.face_right,
             idle: self.brain.can_play(),
-            enabled: self.play_on && !busy && !input.ctrl,
+            enabled: self.play_on && !busy && !input.ctrl && !self.zoo.is_fighting(),
         }
     }
 
@@ -584,24 +641,32 @@ impl App {
     }
 
     fn present(&mut self) {
-        let pose = Pose::new(
-            self.skin,
-            self.follower.size_px().round() as u32,
-            &self.stage,
-            self.brain.lift() + self.play.lift(),
-            self.brain.breath() + self.play.purr(),
-            self.play.stars(),
-        );
+        // 应战时大家一样大，菜单里的大小只管平时。
+        let pose = match &self.battle {
+            Some(b) => Pose::new(self.skin, b.size_px, &self.stage, 0.0, 0.0, None),
+            None => Pose::new(
+                self.skin,
+                self.follower.size_px().round() as u32,
+                &self.stage,
+                self.brain.lift() + self.play.lift(),
+                self.brain.breath() + self.play.purr(),
+                self.play.stars(),
+            ),
+        };
         let anchor = Canvas::body_center(pose.size_px);
         // 拍爪和扑的时候整只猫探过去一点，让爪子正好落在光标上。
-        let (f, reach) = (&self.follower, self.play.offset);
+        let (f, mut reach) = (&self.follower, self.play.offset);
+        if self.battle.is_some() {
+            reach = (0.0, 0.0);
+        }
         let center = (
             (f.center.0 + reach.0 * f.scale).round() as i32,
             (f.center.1 + reach.1 * f.scale).round() as i32,
         );
         let origin = (center.0 - anchor.0, center.1 - anchor.1);
 
-        let opacity = (self.manners.opacity() * 255.0).round() as u8;
+        let opacity = self.battle.map_or(self.manners.opacity(), |b| b.opacity);
+        let opacity = (opacity * 255.0).round() as u8;
         let dimmed = std::mem::replace(&mut self.surface.opacity, opacity) != opacity;
         let result = if self.drawn != Some(pose) {
             self.canvas.draw(pose).and_then(|()| {
@@ -658,6 +723,7 @@ impl App {
                     speed: self.speed,
                     play: self.play_on,
                     mood: self.mood_on,
+                    zoo: self.zoo.menu(),
                     lang: text::lang(),
                     deck: self
                         .desk
@@ -724,6 +790,11 @@ impl App {
             | MenuAction::Deck(_)
             | MenuAction::AiSettings
             | MenuAction::Voices => self.learn(action),
+            MenuAction::Zoo(act) => {
+                let copied = (act == ZooAct::Join).then(|| copied(self.hwnd)).flatten();
+                let monitor = monitor_at(&self.monitors, self.follower.center);
+                self.zoo.act(act, monitor, copied);
+            }
             MenuAction::Scoot => self.brain.scoot(true),
             MenuAction::Show => self.brain.show_all(),
             MenuAction::Trick => self.brain.perform(),
@@ -752,6 +823,7 @@ impl App {
     }
 
     fn close(&mut self) {
+        self.zoo.close();
         // 托盘图标要在窗口销毁前删掉，否则会残留。
         if let Some(mut tray) = self.tray.take() {
             tray.remove();
@@ -891,6 +963,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // 自检只认脚本输入，用户这时点到猫不能影响结果。
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP if app.self_test.is_some() => {}
+        // 应战时不能拎着自己的猫躲。
+        WM_LBUTTONDOWN if app.zoo.is_fighting() => {}
         WM_LBUTTONDOWN => {
             if let Some(at) = cursor_pos() {
                 app.press(at);
@@ -938,8 +1012,14 @@ struct SingleInstance(HANDLE);
 
 impl SingleInstance {
     fn acquire() -> Result<Option<Self>, String> {
-        let handle = unsafe { CreateMutexW(None, false, MUTEX_NAME) }
-            .map_err(|e| format!("CreateMutexW: {e}"))?;
+        // 多开测试时各用各的名字。
+        let other = options()
+            .profile
+            .as_ref()
+            .map(|p| wide_z(&format!("Local\\MoniCat.Window.v1.{p}")));
+        let name = other.as_ref().map_or(MUTEX_NAME, |n| PCWSTR(n.as_ptr()));
+        let handle =
+            unsafe { CreateMutexW(None, false, name) }.map_err(|e| format!("CreateMutexW: {e}"))?;
         let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
         let guard = Self(handle);
         Ok((!exists).then_some(guard))
@@ -992,6 +1072,11 @@ pub fn run(self_test: Option<Suite>, skin: Skin) -> Result<bool, String> {
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
     let app = Box::new(RefCell::new(App::new(hwnd, instance, self_test, skin)?));
+    {
+        let mut app = app.borrow_mut();
+        let monitors = app.monitors.clone();
+        app.zoo.resume(&monitors);
+    }
     if let Err(err) = mouse::listen(hwnd, instance) {
         // 收不到按键和滚轮，其他功能照常。
         eprintln!("{}: {err}", text().mouse_off);
@@ -1012,6 +1097,15 @@ fn main_loop(app: &RefCell<App>) -> bool {
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {
                 return true;
+            }
+            if msg.message == WM_KEYDOWN {
+                let key = msg.wParam.0;
+                let enter = key == usize::from(VK_RETURN.0);
+                if (enter || key == usize::from(VK_ESCAPE.0))
+                    && app.borrow_mut().zoo.takes_key(msg.hwnd, enter)
+                {
+                    continue;
+                }
             }
             let mut pressed = Vec::new();
             if app.borrow().desk.takes_key(&msg, &mut pressed) {

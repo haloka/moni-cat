@@ -43,7 +43,9 @@ use moni_core::text::{self, Lang, Text};
 /// 左半栏多宽（DIP），右半栏是单词卡：都排在一栏会比屏幕还高。
 const LEFT_WIDTH_DIP: i32 = 246;
 /// Logical width of the dark-glass context menu in DIP.
-pub const MENU_WIDTH_DIP: i32 = LEFT_WIDTH_DIP + 300;
+pub const MENU_WIDTH_DIP: i32 = ZOO_FROM_DIP + 216;
+/// 第三栏是动物园，从这里开始。
+const ZOO_FROM_DIP: i32 = LEFT_WIDTH_DIP + 300;
 
 /// Minimum allowed font size in logical DIP (strictly >= 12 DIP, ensuring >= 9px at every DPI).
 pub const MIN_MENU_FONT_DIP: i32 = 12;
@@ -61,6 +63,8 @@ pub const SPEEDS: [u32; 3] = [500, 900, 1400];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuAction {
+    /// 动物园。
+    Zoo(Act),
     Follow(bool),
     Skin(Skin),
     Size(u32),
@@ -111,6 +115,7 @@ impl MenuAction {
             Self::Skin(s) => 0x7_0000 + s.to_code() as usize,
             Self::Deck(deck) => 0x8_0000 + index(&Deck::ALL, deck),
             Self::Pace(pace) => 0x9_0000 + index(&Pace::ALL, pace),
+            Self::Zoo(act) => 0xA_0000 + act.code(),
         }
     }
 
@@ -136,6 +141,7 @@ impl MenuAction {
             (7, code) => Skin::from_code(code).map(Self::Skin),
             (8, i) => Deck::ALL.get(i as usize).copied().map(Self::Deck),
             (9, i) => Pace::ALL.get(i as usize).copied().map(Self::Pace),
+            (10, code) => Act::from_code(code).map(Self::Zoo),
             _ => None,
         }
     }
@@ -156,6 +162,57 @@ pub struct MenuState {
     pub lang: Lang,
     pub deck: Deck,
     pub pace: Pace,
+    /// 在动物园的房间里时才有。
+    pub zoo: Option<ZooState>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ZooState {
+    pub fight: bool,
+    pub board: bool,
+    pub veil: bool,
+    /// 发射键用单独的右 Ctrl。
+    pub right_key: bool,
+}
+
+/// 动物园那一栏的操作。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Act {
+    Join,
+    Fight(bool),
+    Start,
+    Records,
+    RightKey(bool),
+    Board(bool),
+    Veil(bool),
+}
+
+impl Act {
+    const fn code(self) -> usize {
+        match self {
+            Self::Join => 0,
+            Self::Start => 1,
+            Self::Records => 2,
+            Self::Fight(on) => 4 + on as usize,
+            Self::RightKey(on) => 6 + on as usize,
+            Self::Board(on) => 8 + on as usize,
+            Self::Veil(on) => 10 + on as usize,
+        }
+    }
+
+    const fn from_code(code: u32) -> Option<Self> {
+        let on = code % 2 == 1;
+        Some(match code {
+            0 => Self::Join,
+            1 => Self::Start,
+            2 => Self::Records,
+            4 | 5 => Self::Fight(on),
+            6 | 7 => Self::RightKey(on),
+            8 | 9 => Self::Board(on),
+            10 | 11 => Self::Veil(on),
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -291,7 +348,7 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
 
     let plain = MenuItemVisual::Action { danger: false };
     let left = (
-        column.replace((LEFT_WIDTH_DIP + PAD_X, MENU_WIDTH_DIP - PAD_X)),
+        column.replace((LEFT_WIDTH_DIP + PAD_X, ZOO_FROM_DIP - PAD_X)),
         y,
     );
     y = 8;
@@ -338,6 +395,41 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
         MenuItemVisual::Action { danger: true },
     );
     out.height_dip = y.max(right_height) + 6;
+
+    // 第三栏。Mac 版还没有动物园，那边核对菜单的测试只看到上面为止。
+    column.set((ZOO_FROM_DIP + PAD_X, MENU_WIDTH_DIP - PAD_X));
+    y = 8;
+    header(&mut out, &mut y, t.zoo.zoo);
+    if let Some(zoo) = state.zoo {
+        let act = MenuAction::Zoo;
+        let modes = [(false, t.zoo.peace), (true, t.zoo.fight)];
+        let modes = modes.map(|(on, label)| (act(Act::Fight(on)), label, zoo.fight == on));
+        pills(&mut out, &mut y, &modes);
+        row(&mut out, &mut y, act(Act::Start), t.zoo.start, plain);
+        row(&mut out, &mut y, act(Act::Records), t.zoo.records, plain);
+        divider(&mut out, &mut y);
+        header(&mut out, &mut y, t.zoo.fire_key);
+        let keys = [(false, t.zoo.fire_both), (true, t.zoo.fire_right)];
+        let keys = keys.map(|(on, label)| (act(Act::RightKey(on)), label, zoo.right_key == on));
+        pills(&mut out, &mut y, &keys);
+        header(&mut out, &mut y, t.zoo.board);
+        let board = [(true, t.on), (false, t.off)];
+        let board = board.map(|(on, label)| (act(Act::Board(on)), label, zoo.board == on));
+        pills(&mut out, &mut y, &board);
+        header(&mut out, &mut y, t.zoo.veil);
+        let veil = [(true, t.on), (false, t.off)];
+        let veil = veil.map(|(on, label)| (act(Act::Veil(on)), label, zoo.veil == on));
+        pills(&mut out, &mut y, &veil);
+    } else {
+        row(
+            &mut out,
+            &mut y,
+            MenuAction::Zoo(Act::Join),
+            t.zoo.join,
+            plain,
+        );
+    }
+    out.height_dip = out.height_dip.max(y + 6);
     out
 }
 
@@ -754,9 +846,11 @@ fn paint_menu(
         let (from, to) = (scale_dip(from + 2, dpi), scale_dip(to - 2, dpi));
         canvas.fill_rect_px([from, py, to, py + edge], divider_col);
     }
-    let middle = scale_dip(LEFT_WIDTH_DIP, dpi);
     let pad = scale_dip(12, dpi);
-    canvas.fill_rect_px([middle, pad, middle + edge, h - pad], divider_col);
+    for middle in [LEFT_WIDTH_DIP, ZOO_FROM_DIP] {
+        let middle = scale_dip(middle, dpi);
+        canvas.fill_rect_px([middle, pad, middle + edge, h - pad], divider_col);
+    }
 
     for hdr in &layout.headers {
         let r = scale_rect(hdr.rect_dip, dpi);
@@ -900,6 +994,7 @@ impl ContextMenuPopup {
                 lang: text::lang(),
                 deck: Deck::default(),
                 pace: Pace::default(),
+                zoo: None,
             },
             text::text(),
         );
@@ -1292,6 +1387,12 @@ mod tests {
         lang: Lang::Zh,
         deck: Deck::JaN3,
         pace: Pace::Focus,
+        zoo: Some(ZooState {
+            fight: false,
+            board: true,
+            veil: true,
+            right_key: false,
+        }),
     };
 
     /// 真的用系统字体量一遍，三种语言在常见缩放下都放得下，不会被切掉。
@@ -1356,6 +1457,8 @@ mod tests {
                 + Pace::ALL.len()
                 + Deck::ALL.len()
                 + 2
+                // 动物园：四对开关，开一局，房间和战绩。
+                + 10
         );
         for item in &layout.items {
             let r = item.rect_dip;
@@ -1380,7 +1483,12 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(selected, 9);
+        assert_eq!(selected, 13);
+        let outside = MenuState { zoo: None, ..STATE };
+        let layout = build_menu_layout(&outside, Lang::Zh.text());
+        let zoo = |i: &&MenuHitItem| matches!(i.action, MenuAction::Zoo(_));
+        let zoo: Vec<_> = layout.items.iter().filter(zoo).collect();
+        assert!(zoo.len() == 1 && zoo[0].action == MenuAction::Zoo(Act::Join));
         // 常见的小屏幕也放得下。
         assert!(layout.height_dip <= 720, "{}", layout.height_dip);
     }

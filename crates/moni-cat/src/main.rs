@@ -6,6 +6,8 @@ mod ai_window;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod arena;
+#[cfg(windows)]
 mod card;
 #[cfg(windows)]
 mod cardtest;
@@ -31,6 +33,10 @@ mod typing;
 mod voice;
 #[cfg(windows)]
 mod web;
+#[cfg(windows)]
+mod zoo;
+#[cfg(windows)]
+mod zoo_window;
 
 #[cfg(windows)]
 use std::process::ExitCode;
@@ -58,8 +64,10 @@ pub const WM_APP_TOUCH: u32 = WM_APP + 5;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some((skin, args)) = text::start(&args, system_lang()).and_then(|args| skin::start(&args))
-    else {
+    let started = zoo::Options::take(&args)
+        .and_then(|args| text::start(&args, system_lang()))
+        .and_then(|args| skin::start(&args));
+    let Some((skin, args)) = started else {
         eprintln!(
             "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood | cards]]",
             text::text().usage

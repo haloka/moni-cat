@@ -507,6 +507,7 @@ impl App {
                     browse(ai.settings.provider.key_page());
                 }
             }
+            Do::ZooJoin | Do::ZooLeave(_) => {}
             Do::Test => desk.test_key(),
             Do::Forget => desk.forget_key(),
         }
@@ -935,7 +936,7 @@ fn open_study(testing: bool) -> Option<Study> {
     let dir = if testing {
         std::env::temp_dir().join(format!("MoniCat-self-test-{}", std::process::id()))
     } else {
-        PathBuf::from(std::env::var_os("APPDATA")?).join("MoniCat")
+        crate::zoo::data_dir()?
     };
     Study::open(dir, seed())
         .inspect_err(|err| eprintln!("{}: {err}", text().book_failed))

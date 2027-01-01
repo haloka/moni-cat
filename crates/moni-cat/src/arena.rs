@@ -1,0 +1,505 @@
+//! 动物园的窗口：一整张透明的画面层、对局时的灰层、右上角的排行榜。
+//!
+//! 三个窗口都点得穿、不抢焦点，投屏和截图里默认看不到。
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND};
+use windows::Win32::Graphics::Gdi::{
+    ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+    DeleteObject, FW_BOLD, GetTextExtentPoint32W, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, LWA_ALPHA, RegisterClassW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::layered::{LayeredSurface, TextCanvas};
+use moni_core::follow::Monitor;
+use moni_core::geometry::RectI32;
+use moni_core::zoo::paint::{Letters, Mask, Sheet, merge};
+use moni_core::zoo::show::Frames;
+
+const VEIL_CLASS: PCWSTR = w!("MoniCat.Veil.v1");
+/// 浅灰，半透明。深灰会让小黑猫看不清。
+const VEIL: COLORREF = COLORREF(0x00DE_D9D9);
+const VEIL_ALPHA: f32 = 128.0;
+/// 一秒最多画这么多次，高刷新率的屏幕上不多费。
+const FRAME: Duration = Duration::from_millis(14);
+const BOARD_EVERY: Duration = Duration::from_millis(120);
+/// 别的程序也会抢最上面的位置，隔一会儿重新排一次。
+const RESTACK: Duration = Duration::from_secs(2);
+/// 一帧最多分几块更新。
+const PARTS: usize = 6;
+
+/// 用系统字体写字，写过的留着。
+pub struct Ink {
+    canvas: TextCanvas,
+    known: HashMap<(String, u32), Rc<Mask>>,
+}
+
+impl Ink {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            canvas: TextCanvas::new()?,
+            known: HashMap::new(),
+        })
+    }
+
+    fn write(&mut self, text: &str, px: u32) -> Mask {
+        let wide: Vec<u16> = text.encode_utf16().take(200).collect();
+        let font = font(px);
+        let dc = self.canvas.dc();
+        let mut size = Default::default();
+        // SAFETY: 字体和画布都有效，用完换回原来的字体再删。
+        unsafe {
+            let old = SelectObject(dc, HGDIOBJ(font.0));
+            let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+            let (w, h) = (size.cx.clamp(1, 2000), size.cy.clamp(1, 400));
+            let mut out = Mask::default();
+            if self.canvas.resize(w, h).is_ok() {
+                let dc = self.canvas.dc();
+                SelectObject(dc, HGDIOBJ(font.0));
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, COLORREF(0x00FF_FFFF));
+                let _ = TextOutW(dc, 0, 0, &wide);
+                out = Mask {
+                    width: w,
+                    height: h,
+                    alpha: self.canvas.coverage(w, h),
+                };
+            }
+            SelectObject(self.canvas.dc(), old);
+            let _ = DeleteObject(HGDIOBJ(font.0));
+            out
+        }
+    }
+}
+
+fn font(px: u32) -> HFONT {
+    // SAFETY: 参数都是普通的值。
+    unsafe {
+        CreateFontW(
+            -(px.clamp(9, 200) as i32),
+            0,
+            0,
+            0,
+            FW_BOLD.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            0,
+            w!("Microsoft YaHei UI"),
+        )
+    }
+}
+
+impl Letters for Ink {
+    fn mask(&mut self, text: &str, px: u32) -> Rc<Mask> {
+        if let Some(m) = self.known.get(&(text.to_owned(), px)) {
+            return Rc::clone(m);
+        }
+        // 倒数和伤害数字会越攒越多。
+        if self.known.len() > 400 {
+            self.known.clear();
+        }
+        let m = Rc::new(self.write(text, px));
+        self.known.insert((text.to_owned(), px), Rc::clone(&m));
+        m
+    }
+}
+
+/// 一张点得穿的透明窗口。
+struct Glass {
+    hwnd: HWND,
+    surface: LayeredSurface,
+    area: RectI32,
+    shown: bool,
+    /// 上一帧画过哪些地方。
+    last: Vec<RectI32>,
+}
+
+impl Glass {
+    fn create(instance: HINSTANCE, private: bool) -> Result<Self, String> {
+        Ok(Self {
+            hwnd: window(instance, w!("Static"), private)?,
+            surface: LayeredSurface::new(),
+            area: RectI32::new(0, 0, 0, 0),
+            shown: false,
+            last: Vec::new(),
+        })
+    }
+
+    fn hide(&mut self) {
+        if self.shown {
+            // SAFETY: 窗口有效。
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.shown = false;
+        }
+    }
+
+    /// 画一帧：擦掉上一帧画过的，画新的，只提交变了的几块。
+    fn draw(
+        &mut self,
+        area: RectI32,
+        fade: f32,
+        paint: impl FnOnce(&mut Sheet),
+    ) -> Result<(), String> {
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let whole = area != self.area || !self.shown;
+        self.surface.ensure_size(w as u32, h as u32)?;
+        let px = self.surface.pixels();
+        if whole {
+            px.fill(0);
+            self.last.clear();
+        }
+        for r in &self.last {
+            for y in r.top..r.bottom {
+                let from = (y * w + r.left) as usize * 4;
+                px[from..from + (r.right - r.left) as usize * 4].fill(0);
+            }
+        }
+        let mut touched = Vec::new();
+        paint(&mut Sheet {
+            width: w,
+            height: h,
+            px,
+            fade,
+            touched: &mut touched,
+        });
+        merge(&mut touched, PARTS);
+        let mut dirty = std::mem::replace(&mut self.last, touched.clone());
+        dirty.extend(touched);
+        merge(&mut dirty, PARTS);
+        self.area = area;
+        let origin = (area.left, area.top);
+        if whole {
+            self.surface.commit_position(self.hwnd, origin)?;
+        } else {
+            for r in &dirty {
+                self.surface.commit_part(self.hwnd, origin, *r)?;
+            }
+        }
+        if !self.shown {
+            // SAFETY: 窗口有效。
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+            self.shown = true;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Glass {
+    fn drop(&mut self) {
+        // SAFETY: 窗口是自己建的。
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+fn window(instance: HINSTANCE, class: PCWSTR, private: bool) -> Result<HWND, String> {
+    // SAFETY: 类名有效；系统自带的 Static 只显示一张图，不处理消息。
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(动物园): {e}"))?;
+        if private {
+            // 太旧的系统没有这个功能，照样能玩。
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+        Ok(hwnd)
+    }
+}
+
+pub struct Arena {
+    stage: Glass,
+    board: Glass,
+    veil: HWND,
+    veil_at: Option<(RectI32, u8)>,
+    ink: Ink,
+    drawn: Instant,
+    board_drawn: Instant,
+    stacked: Instant,
+    board_fade: f32,
+}
+
+impl Arena {
+    /// `private` 为真时，投屏和截图里看不到。
+    pub fn create(instance: HINSTANCE, private: bool) -> Result<Self, String> {
+        // SAFETY: 类只登记一次，重复登记会失败，不要紧。
+        unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(veil_proc),
+                hInstance: instance,
+                hbrBackground: CreateSolidBrush(VEIL),
+                lpszClassName: VEIL_CLASS,
+                ..Default::default()
+            });
+        }
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(9))
+            .unwrap_or_else(Instant::now);
+        Ok(Self {
+            stage: Glass::create(instance, private)?,
+            board: Glass::create(instance, private)?,
+            veil: window(instance, VEIL_CLASS, private)?,
+            veil_at: None,
+            ink: Ink::new()?,
+            drawn: past,
+            board_drawn: past,
+            stacked: past,
+            board_fade: 1.0,
+        })
+    }
+
+    pub fn hide(&mut self) {
+        self.stage.hide();
+        self.board.hide();
+        self.show_veil(None);
+    }
+
+    /// 到时候画下一帧了没有，返回离上一帧多久。
+    pub fn due(&mut self) -> Option<f64> {
+        let since = self.drawn.elapsed();
+        (since >= FRAME).then(|| {
+            self.drawn = Instant::now();
+            since.as_secs_f64().min(0.1)
+        })
+    }
+
+    /// 画别人的动物、弹幕和特效。
+    pub fn stage(
+        &mut self,
+        monitor: Monitor,
+        fade: f32,
+        paint: impl FnOnce(&mut Frames),
+    ) -> Result<(), String> {
+        let area = monitor.work;
+        let (ink, dpi) = (&mut self.ink, monitor.scale() as f32);
+        self.stage.draw(area, fade, |sheet| {
+            paint(&mut Frames {
+                sheet,
+                origin: (area.left, area.top),
+                dpi,
+                letters: ink,
+            });
+        })
+    }
+
+    /// 右上角，让开窗口的关闭按钮；鼠标靠近就变淡。
+    pub fn board(
+        &mut self,
+        monitor: Monitor,
+        size: (i32, i32),
+        cursor: (i32, i32),
+        fade: f32,
+        paint: impl FnOnce(&mut Frames),
+    ) -> Result<(), String> {
+        let dpi = monitor.scale() as f32;
+        let gap = (12.0 * dpi) as i32;
+        let (left, top) = (
+            monitor.work.right - size.0 - gap,
+            monitor.work.top + (48.0 * dpi) as i32,
+        );
+        let area = RectI32::new(left, top, left + size.0, top + size.1);
+        let near = RectI32::new(
+            area.left - gap * 3,
+            area.top - gap * 3,
+            area.right + gap,
+            area.bottom + gap * 3,
+        );
+        let goal = if near.contains(cursor.0, cursor.1) {
+            0.12
+        } else {
+            1.0
+        };
+        self.board_fade += (goal - self.board_fade) * 0.25;
+        self.board.surface.opacity = (self.board_fade * fade * 255.0).round() as u8;
+        if self.board_drawn.elapsed() < BOARD_EVERY && self.board.shown && self.board.area == area {
+            return self
+                .board
+                .surface
+                .commit_position(self.board.hwnd, (area.left, area.top));
+        }
+        self.board_drawn = Instant::now();
+        let ink = &mut self.ink;
+        self.board.draw(area, 1.0, |sheet| {
+            paint(&mut Frames {
+                sheet,
+                origin: (area.left, area.top),
+                dpi,
+                letters: ink,
+            });
+        })
+    }
+
+    pub fn hide_board(&mut self) {
+        self.board.hide();
+    }
+
+    pub fn hide_stage(&mut self) {
+        self.stage.hide();
+    }
+
+    /// 灰层只在对局时有；画一次就不用再管。
+    pub fn show_veil(&mut self, want: Option<(Monitor, f32)>) {
+        let want = want.map(|(m, fade)| (m.bounds, (VEIL_ALPHA * fade).round() as u8));
+        let want = want.filter(|(_, alpha)| *alpha > 0);
+        if want == self.veil_at {
+            return;
+        }
+        // SAFETY: 窗口有效。
+        unsafe {
+            match want {
+                Some((r, alpha)) => {
+                    let _ = SetLayeredWindowAttributes(self.veil, COLORREF(0), alpha, LWA_ALPHA);
+                    if self.veil_at.is_none_or(|(old, _)| old != r) {
+                        let _ = SetWindowPos(
+                            self.veil,
+                            Some(self.stage.hwnd),
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            SWP_NOACTIVATE,
+                        );
+                        let _ = ShowWindow(self.veil, SW_SHOWNOACTIVATE);
+                    }
+                }
+                None => {
+                    let _ = ShowWindow(self.veil, SW_HIDE);
+                }
+            }
+        }
+        self.veil_at = want;
+    }
+
+    /// 从上往下：自己的猫、排行榜、画面、灰层。
+    pub fn restack(&mut self, cat: HWND) {
+        if self.stacked.elapsed() < RESTACK {
+            return;
+        }
+        self.stacked = Instant::now();
+        let mut above = HWND_TOPMOST;
+        for hwnd in [cat, self.board.hwnd, self.stage.hwnd, self.veil] {
+            // SAFETY: 窗口都有效，只换次序。
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(above),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+            above = hwnd;
+        }
+    }
+
+    #[cfg(test)]
+    fn windows(&self) -> [HWND; 3] {
+        [self.stage.hwnd, self.board.hwnd, self.veil]
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        // SAFETY: 窗口是自己建的。
+        let _ = unsafe { DestroyWindow(self.veil) };
+    }
+}
+
+unsafe extern "system" fn veil_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 三个窗口都显示出来（几乎看不见），鼠标指到的还是下面原来的窗口，也不抢焦点。
+    #[test]
+    fn the_mouse_reaches_whatever_is_underneath() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetSystemMetrics, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
+            WindowFromPoint,
+        };
+        // SAFETY: 只查询，不点击。
+        unsafe {
+            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let all = RectI32::new(0, 0, w, h);
+            let screen = Monitor {
+                bounds: all,
+                work: all,
+                dpi: 96,
+            };
+            let module = GetModuleHandleW(None).unwrap();
+            let mut a = Arena::create(HINSTANCE(module.0), true).unwrap();
+            let focus = GetForegroundWindow();
+            let cover = |f: &mut Frames| {
+                let (w, h) = (f.sheet.width as f32, f.sheet.height as f32);
+                f.sheet.round([0.0, 0.0, w, h], 0.0, [128; 3], 0.005);
+            };
+            a.show_veil(Some((screen, 0.01)));
+            a.stage(screen, 1.0, cover).unwrap();
+            a.board(screen, (230, 200), (0, 0), 1.0, cover).unwrap();
+            a.restack(a.stage.hwnd);
+            assert!(a.windows().iter().all(|w| IsWindowVisible(*w).as_bool()));
+            for i in 1..12 {
+                for j in 1..12 {
+                    let at = POINT {
+                        x: w * i / 12,
+                        y: h * j / 12,
+                    };
+                    let got = WindowFromPoint(at);
+                    assert!(!a.windows().contains(&got), "{at:?}");
+                }
+            }
+            assert_eq!(GetForegroundWindow(), focus);
+            a.hide();
+            assert!(a.windows().iter().all(|w| !IsWindowVisible(*w).as_bool()));
+        }
+    }
+
+    #[test]
+    fn words_are_drawn_with_smooth_edges() {
+        let mut ink = Ink::new().unwrap();
+        let m = ink.mask("阿明 Mika 12", 26);
+        assert!(m.width > 60 && m.height >= 26);
+        assert_eq!(m.alpha.len(), (m.width * m.height) as usize);
+        assert!(m.alpha.contains(&255) && m.alpha.iter().any(|a| (40..200).contains(a)));
+        assert!(Rc::ptr_eq(&m, &ink.mask("阿明 Mika 12", 26)));
+        let other = ink.mask("阿明 Mika 12", 13);
+        assert!(other.width < m.width);
+    }
+}

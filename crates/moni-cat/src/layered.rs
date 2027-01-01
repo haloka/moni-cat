@@ -1,12 +1,16 @@
 use std::mem::size_of;
 
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush,
     HBITMAP, HDC, HGDIOBJ, SelectObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow, UpdateLayeredWindowIndirect,
+};
+
+use moni_core::geometry::RectI32;
 
 /// Cached top-down 32-bit premultiplied BGRA DIB section for flicker-free `UpdateLayeredWindow`.
 ///
@@ -146,6 +150,64 @@ impl LayeredSurface {
         self.commit_position(hwnd, origin)
     }
 
+    /// 直接在画布上画，画完再用 `commit_part` 提交。大小先用 `ensure_size` 定好。
+    pub fn pixels(&mut self) -> &mut [u8] {
+        if self.bits.is_null() {
+            return &mut [];
+        }
+        // SAFETY: `bits` 指向这么大的画布，在换大小或销毁之前一直有效。
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts_mut(
+                self.bits,
+                self.width as usize * self.height as usize * 4,
+            )
+        }
+    }
+
+    /// 只更新其中一块，比整张提交省得多。
+    pub fn commit_part(&self, hwnd: HWND, origin: (i32, i32), part: RectI32) -> Result<(), String> {
+        if self.mem_dc.is_invalid() || part.left >= part.right || part.top >= part.bottom {
+            return Ok(());
+        }
+        let at = POINT {
+            x: origin.0,
+            y: origin.1,
+        };
+        let size = SIZE {
+            cx: self.width,
+            cy: self.height,
+        };
+        let from = POINT::default();
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: self.opacity,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let dirty = RECT {
+            left: part.left,
+            top: part.top,
+            right: part.right,
+            bottom: part.bottom,
+        };
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            pptDst: &at,
+            psize: &size,
+            hdcSrc: self.mem_dc,
+            pptSrc: &from,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: &dirty,
+            ..Default::default()
+        };
+        // SAFETY: 指针指到的都还活着。
+        unsafe { UpdateLayeredWindowIndirect(hwnd, &info) }
+            .ok()
+            .map_err(|e| format!("UpdateLayeredWindowIndirect: {e}"))
+    }
+
     /// Re-presents the current DIB at a new screen origin (e.g., smooth 1:1 dragging without waiting on GPU).
     pub fn commit_position(&self, hwnd: HWND, origin: (i32, i32)) -> Result<(), String> {
         if self.mem_dc.is_invalid() || self.width <= 0 || self.height <= 0 {
@@ -210,5 +272,36 @@ impl LayeredSurface {
 impl Drop for LayeredSurface {
     fn drop(&mut self) {
         self.release_gdi();
+    }
+}
+
+/// 写字用的小画布：黑底白字，读出来就是每个像素盖住多少。
+pub struct TextCanvas {
+    surface: LayeredSurface,
+}
+
+impl TextCanvas {
+    pub fn new() -> Result<Self, String> {
+        let mut surface = LayeredSurface::new();
+        surface.ensure_size(64, 32)?;
+        Ok(Self { surface })
+    }
+
+    pub fn dc(&self) -> HDC {
+        self.surface.mem_dc
+    }
+
+    /// 换大小，擦干净。
+    pub fn resize(&mut self, width: i32, height: i32) -> Result<(), String> {
+        self.surface
+            .ensure_size(width.max(1) as u32, height.max(1) as u32)?;
+        self.surface.pixels().fill(0);
+        Ok(())
+    }
+
+    pub fn coverage(&mut self, width: i32, height: i32) -> Vec<u8> {
+        let n = (width * height) as usize;
+        let px = self.surface.pixels();
+        px.chunks_exact(4).take(n).map(|p| p[1]).collect()
     }
 }

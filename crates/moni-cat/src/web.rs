@@ -155,12 +155,17 @@ pub fn browse(url: &str) {
     };
 }
 
-fn name(account: &str) -> Vec<u16> {
-    wide(&format!("MoniCat AI/{account}"))
+fn target(account: &str) -> String {
+    format!("MoniCat AI/{account}")
 }
 
 pub fn saved_key(account: &str) -> Option<String> {
-    let name = name(account);
+    saved_secret(&target(account))
+}
+
+/// 照名字从系统的凭据管理器里取。
+pub fn saved_secret(name: &str) -> Option<String> {
+    let name = wide(name);
     let mut found: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: 读到的内容在 `CredFree` 之前有效，这里先抄一份。
     unsafe {
@@ -178,8 +183,12 @@ pub fn saved_key(account: &str) -> Option<String> {
 
 /// 存在这台电脑上，由系统加密，只有这个用户读得到。
 pub fn save_key(account: &str, key: &str) -> Result<(), String> {
-    let mut name = name(account);
-    let mut blob = key.as_bytes().to_vec();
+    save_secret(&target(account), key)
+}
+
+pub fn save_secret(name: &str, secret: &str) -> Result<(), String> {
+    let mut name = wide(name);
+    let mut blob = secret.as_bytes().to_vec();
     let made = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: PWSTR(name.as_mut_ptr()),
@@ -195,7 +204,11 @@ pub fn save_key(account: &str, key: &str) -> Result<(), String> {
 
 /// 本来就没有也算删好了。
 pub fn forget_key(account: &str) {
-    let name = name(account);
+    forget_secret(&target(account));
+}
+
+pub fn forget_secret(name: &str) {
+    let name = wide(name);
     // SAFETY: 字符串以零结尾。
     let _ = unsafe { CredDeleteW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None) };
 }

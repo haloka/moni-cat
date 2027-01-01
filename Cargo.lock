@@ -453,6 +453,8 @@ name = "moni-cat"
 version = "0.1.0"
 dependencies = [
  "moni-core",
+ "moni-net",
+ "serde_json",
  "windows",
 ]
 
