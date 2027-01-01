@@ -362,6 +362,65 @@ mod tests {
         }
     }
 
+    /// 用系统字体真的排一遍：会换行的说明，在三种语言里都不会被切掉；一行的也放得下。
+    #[test]
+    fn every_sentence_fits_its_place() {
+        use crate::menu::create_menu_font;
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, DT_CALCRECT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, DeleteDC,
+            DeleteObject, DrawTextW, HGDIOBJ, SelectObject,
+        };
+        let why = [
+            Why::BadCode,
+            Why::OldCode,
+            Why::Full,
+            Why::Kicked,
+            Why::Closed,
+            Why::BadName,
+            Why::Clock,
+            Why::Busy,
+            Why::Network,
+            Why::Strange,
+        ];
+        // SAFETY: 只量大小，用完就删。
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            for lang in Lang::ALL {
+                let t = lang.text();
+                for note in why.map(|w| explain(w, t)) {
+                    for i in join_layout(note, false, t).0 {
+                        let (size, wrap) = match i.look {
+                            Look::Text { size, wrap, .. } => (size, wrap),
+                            Look::Primary => (13, false),
+                            _ => continue,
+                        };
+                        let font = create_menu_font(lang, size, 96, false);
+                        let old = SelectObject(dc, HGDIOBJ(font.0));
+                        let mut r = RECT {
+                            right: i.rect.right - i.rect.left,
+                            ..Default::default()
+                        };
+                        let room = (r.right, i.rect.bottom - i.rect.top);
+                        let mut wide: Vec<u16> = i.label.encode_utf16().collect();
+                        let how = if wrap { DT_WORDBREAK } else { DT_SINGLELINE };
+                        if !wide.is_empty() {
+                            DrawTextW(dc, &mut wide, &mut r, how | DT_CALCRECT | DT_NOPREFIX);
+                        }
+                        SelectObject(dc, old);
+                        let _ = DeleteObject(HGDIOBJ(font.0));
+                        let label = &i.label;
+                        assert!(
+                            r.right <= room.0 && r.bottom <= room.1,
+                            "{label} {r:?} {room:?}"
+                        );
+                    }
+                }
+            }
+            let _ = DeleteDC(dc);
+        }
+    }
+
     #[test]
     fn nothing_overlaps_even_with_a_full_room() {
         let week = Week {

@@ -769,7 +769,7 @@ impl Zoo {
             && self.logged.elapsed() >= Duration::from_secs(1)
         {
             self.logged = Instant::now();
-            room.log(file);
+            room.log(file, fade);
         }
 
         if a.hidden || options().quiet {
@@ -976,7 +976,7 @@ impl Room {
     }
 
     /// 测试时每秒记一行，几个程序的记录可以对着看。
-    fn log(&self, file: &std::path::Path) {
+    fn log(&self, file: &std::path::Path, fade: f64) {
         use std::io::Write as _;
         let g = &self.game;
         let phase = match &g.phase {
@@ -1005,7 +1005,7 @@ impl Room {
             .collect();
         let line = json!({
             "at": now(), "me": g.me.no, "hp": g.me.hp.round(), "ko": g.me.count.ko,
-            "out": g.me.count.out, "fight": g.me.fight, "phase": phase, "bullets": g.bullets.len(), "mp": g.me.mp.round(),
+            "out": g.me.count.out, "fight": g.me.fight, "phase": phase, "bullets": g.bullets.len(), "mp": g.me.mp.round(), "shown": fade,
             "linked": self.linked, "hub": self.hub_ok, "level": self.level,
             "xp": self.xp.map(level_of).map(|l| l.1), "peers": peers,
         });
