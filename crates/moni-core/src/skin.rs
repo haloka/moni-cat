@@ -101,20 +101,24 @@ impl Skin {
         }
     }
 
-    fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "cat" => Some(Self::Cat),
-            "frog" => Some(Self::Frog),
-            "rabbit" => Some(Self::Rabbit),
-            "plush" => Some(Self::Plush),
-            _ => None,
+    /// 命令行和设置文件里的名字。
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cat => "cat",
+            Self::Frog => "frog",
+            Self::Rabbit => "rabbit",
+            Self::Plush => "plush",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
     }
 }
 
-/// 解析 `--skin <名字>` / `--skin=<名字>`，返回初始角色和其余参数；缺少值或不认识时返回 `None`。
-pub fn start<'a>(args: &[&'a str]) -> Option<(Skin, Vec<&'a str>)> {
-    let mut skin = Skin::default();
+/// 解析 `--skin <名字>` / `--skin=<名字>`，返回初始角色和其余参数；没写就用 `saved`。缺少值或不认识时返回 `None`。
+pub fn start<'a>(args: &[&'a str], saved: Skin) -> Option<(Skin, Vec<&'a str>)> {
+    let mut skin = saved;
     let mut rest = Vec::with_capacity(args.len());
     let mut iter = args.iter().copied();
     while let Some(arg) = iter.next() {
@@ -135,16 +139,27 @@ mod tests {
 
     #[test]
     fn skin_can_be_chosen_from_the_command_line() {
-        assert_eq!(start(&[]), Some((Skin::Cat, vec![])));
+        assert_eq!(start(&[], Skin::Cat), Some((Skin::Cat, vec![])));
         assert_eq!(
-            start(&["--skin", "frog", "--self-test"]),
+            start(&["--skin", "frog", "--self-test"], Skin::Cat),
             Some((Skin::Frog, vec!["--self-test"]))
         );
-        assert_eq!(start(&["--skin=rabbit"]), Some((Skin::Rabbit, vec![])));
-        assert_eq!(start(&["--skin=plush"]), Some((Skin::Plush, vec![])));
-        assert_eq!(start(&["--skin=cat"]), Some((Skin::Cat, vec![])));
-        assert_eq!(start(&["--skin", "dog"]), None);
-        assert_eq!(start(&["--skin"]), None);
+        assert_eq!(
+            start(&["--skin=rabbit"], Skin::Cat),
+            Some((Skin::Rabbit, vec![]))
+        );
+        assert_eq!(
+            start(&["--skin=plush"], Skin::Cat),
+            Some((Skin::Plush, vec![]))
+        );
+        assert_eq!(start(&["--skin=cat"], Skin::Cat), Some((Skin::Cat, vec![])));
+        assert_eq!(start(&["--skin", "dog"], Skin::Cat), None);
+        assert_eq!(start(&["--skin"], Skin::Cat), None);
+        assert_eq!(start(&[], Skin::Frog), Some((Skin::Frog, vec![])));
+        assert_eq!(
+            start(&["--skin=cat"], Skin::Frog),
+            Some((Skin::Cat, vec![]))
+        );
         for s in Skin::ALL {
             assert_eq!(Skin::from_code(s.to_code()), Some(s));
         }

@@ -20,6 +20,8 @@ mod menu;
 #[cfg(windows)]
 mod mouse;
 #[cfg(windows)]
+mod notice;
+#[cfg(windows)]
 mod panel;
 #[cfg(windows)]
 mod selftest;
@@ -45,6 +47,8 @@ use std::process::ExitCode;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 #[cfg(windows)]
+use moni_core::prefs::Prefs;
+#[cfg(windows)]
 use moni_core::skin;
 #[cfg(windows)]
 use moni_core::text::{self, Lang};
@@ -64,9 +68,16 @@ pub const WM_APP_TOUCH: u32 = WM_APP + 5;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let started = zoo::Options::take(&args)
-        .and_then(|args| text::start(&args, system_lang()))
-        .and_then(|args| skin::start(&args));
+    // 多开时设置也各放各的，所以先看是哪一份。自检不看也不改用户的设置。
+    let args = zoo::Options::take(&args);
+    let prefs = match &args {
+        Some(args) if !args.contains(&"--self-test") => learn::saved_prefs(),
+        _ => Prefs::default(),
+    };
+    let lang = prefs.lang.unwrap_or_else(system_lang);
+    let started = args
+        .and_then(|args| text::start(&args, lang))
+        .and_then(|args| skin::start(&args, prefs.skin));
     let Some((skin, args)) = started else {
         eprintln!(
             "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood | cards]]",
@@ -89,7 +100,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match app::run(self_test, skin) {
+    match app::run(self_test, skin, prefs) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(err) => {

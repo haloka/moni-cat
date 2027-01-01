@@ -22,16 +22,18 @@ pub enum Action {
     Draw,
     /// 翻自己的单词本。
     Book,
-    /// 把剪贴板里的单词放进单词本。
-    Feed,
     /// 换词库，并抽一张。
     Deck(Deck),
     /// 打开 AI 设置窗口。
     AiSettings,
     /// 去系统设置下载声音。
     Voices,
-    /// 多久跳出一张卡。
+    /// 看看有没有新版本。
+    Update,
+    /// 多久跳出一个新单词。
     Pace(Pace),
+    /// 多久复习一个单词本里的。
+    Review(Pace),
     Show,
     /// 演一个才艺，每次换下一个。
     Trick,
@@ -52,6 +54,7 @@ pub struct Options {
     pub lang: Lang,
     pub deck: Deck,
     pub pace: Pace,
+    pub review: Pace,
 }
 
 impl Default for Options {
@@ -66,6 +69,7 @@ impl Default for Options {
             lang: text::lang(),
             deck: Deck::default(),
             pace: Pace::default(),
+            review: Pace::default(),
         }
     }
 }
@@ -83,11 +87,12 @@ impl Options {
             Action::Lang(lang) => self.lang == lang,
             Action::Deck(deck) => self.deck == deck,
             Action::Pace(pace) => self.pace == pace,
+            Action::Review(pace) => self.review == pace,
             Action::Draw
             | Action::Book
-            | Action::Feed
             | Action::AiSettings
             | Action::Voices
+            | Action::Update
             | Action::Show
             | Action::Trick
             | Action::Scoot
@@ -143,6 +148,8 @@ pub fn entries(t: &Text) -> Vec<Entry> {
     all.extend(learning(t));
     all.extend([
         Entry::Separator,
+        Entry::Item(t.update_check, Action::Update),
+        Entry::Separator,
         Entry::Item(t.show_all, Action::Show),
         Entry::Item(t.trick, Action::Trick),
         Entry::Item(t.scoot, Action::Scoot),
@@ -157,11 +164,16 @@ fn learning(t: &Text) -> [Entry; 7] {
     [
         Entry::Item(t.draw_card, Action::Draw),
         Entry::Item(t.word_book, Action::Book),
-        Entry::Item(t.feed_word, Action::Feed),
         Entry::Group(
             t.pace,
             std::iter::zip(t.paces, Pace::ALL)
                 .map(|(name, pace)| (name, Action::Pace(pace)))
+                .collect(),
+        ),
+        Entry::Group(
+            t.review,
+            std::iter::zip(t.review_paces(), Pace::REVIEW)
+                .map(|(name, pace)| (*name, Action::Review(pace)))
                 .collect(),
         ),
         Entry::Group(
@@ -219,13 +231,15 @@ mod tests {
                     "off" => windows.push(t.off),
                     "draw_card" => windows.push(t.draw_card),
                     "word_book" => windows.push(t.word_book),
-                    "feed_word" => windows.push(t.feed_word),
                     "pace" => windows.push(t.pace),
                     "paces" => windows.extend(t.paces),
+                    "review" => windows.push(t.review),
+                    "review_paces" => windows.extend(t.review_paces()),
                     "decks" => windows.push(t.decks),
                     "deck_names" => windows.extend(t.deck_names),
                     "ai_settings" => windows.push(t.ai_settings),
                     "better_voice" => windows.push(t.better_voice),
+                    "update_check" => windows.push(t.update_check),
                     "show_all" => windows.push(t.show_all),
                     "trick" => windows.push(t.trick),
                     "scoot" => windows.push(t.scoot),

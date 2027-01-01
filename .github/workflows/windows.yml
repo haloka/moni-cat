@@ -36,6 +36,9 @@ jobs:
           cargo run -p moni-cat --locked -- --lang zh --self-test cards || failed=1
           exit $failed
       - run: cargo build -p moni-cat --release --locked
+        env:
+          # 把标签写进程序，它才知道自己是哪一版、有没有更新的。
+          MONI_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       - run: Compress-Archive target/release/moni-cat.exe moni-cat-windows-x64.zip
       - uses: actions/upload-artifact@v7
         with:

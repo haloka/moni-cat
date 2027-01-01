@@ -23,6 +23,9 @@ jobs:
       - run: rustup target add aarch64-apple-darwin
       - run: cargo test --workspace --locked
       - run: bash crates/moni-cat-mac/bundle.sh
+        env:
+          # 把标签写进程序，它才知道自己是哪一版、有没有更新的。
+          MONI_VERSION: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
       # 云端机器没有真人和真鼠标，这一步只供参考，不拦着发版。
       - name: 自检
         run: target/aarch64-apple-darwin/release/moni-cat-mac --self-test

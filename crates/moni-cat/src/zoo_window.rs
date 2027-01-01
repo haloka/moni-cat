@@ -1,6 +1,10 @@
 //! 动物园的小窗口：还没进房间时填房间码和名字，进了以后看成员和战绩。
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HGLOBAL, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
 use crate::panel::{
     ACCENT, Align, BAD, BAR, Do, Event, Field, FieldKind, GOOD, Item, Look, MAIN, Panel, QUIET,
@@ -342,6 +346,30 @@ impl ZooWindow {
                 self.name.place(&self.panel, None);
             }
         }
+    }
+}
+
+/// 剪贴板里的文字。只在用户点了「加入房间」时才读，找里面的房间码。
+pub fn copied(owner: HWND) -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    // SAFETY: 打开和关闭成对；数据在关闭之前有效，长度照系统给的算。
+    unsafe {
+        IsClipboardFormatAvailable(CF_UNICODETEXT).ok()?;
+        OpenClipboard(Some(owner)).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|data| {
+            let data = HGLOBAL(data.0);
+            let start = GlobalLock(data).cast::<u16>();
+            if start.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(start, GlobalSize(data) / 2);
+            let text = units.split(|c| *c == 0).next().unwrap_or_default();
+            let text = String::from_utf16_lossy(text);
+            let _ = GlobalUnlock(data);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        text
     }
 }
 

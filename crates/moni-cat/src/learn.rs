@@ -12,18 +12,22 @@ use crate::card::{self, CardWindow, Downloads, Online};
 use crate::menu::MenuAction;
 use crate::panel::{Do, Event};
 use crate::voice::{Said, Voice};
-use crate::web::{browse, forget_key};
+use crate::web::{browse, download, forget_key};
 use moni_core::ai::{
     Explained, LONGEST_QUESTION, MODELS, Provider, STYLES, Settings, Talk, Turn, Who, is_model_list,
 };
 use moni_core::brain::Reaction;
-use moni_core::cards::{self, Card, Pace, Picked, Pile, Refused, Speech, Study};
+use moni_core::cards::{self, Card, Pace, Picked, Pile, Refused, Reminder, Speech, Study};
 use moni_core::follow::{Monitor, monitor_at};
+use moni_core::prefs::Prefs;
 use moni_core::sound::{Auto, Cue};
 use moni_core::swipe::Swipe;
 use moni_core::text::{self, text};
 use moni_core::trick::Trick;
+use moni_core::update::{Notice, Updates};
 
+/// 发布里给这个平台下载的文件。
+const RELEASE_FILE: &str = "moni-cat-windows-x64.zip";
 /// 系统设置里的“语音”那一页，在那里下载声音。
 const VOICE_SETTINGS: &str = "ms-settings:speech";
 /// 触控板停下多久算松手。
@@ -49,7 +53,7 @@ pub struct Desk {
     /// 上次在触控板上左右滑是什么时候；松手后为空。
     wheeled: Option<Instant>,
     /// 单词卡从什么时候起没开着；开着时为空。
-    rested: Option<Instant>,
+    reminder: Reminder,
     testing: bool,
 }
 
@@ -73,9 +77,15 @@ impl Desk {
             sliding: false,
             wheeled: None,
             study,
-            rested: Some(Instant::now()),
+            reminder: Reminder::default(),
             testing,
         })
+    }
+
+    /// 检查更新用的；提醒过哪一版和单词本放在一起。
+    pub fn updates(&self) -> Updates {
+        let file = self.study.as_ref().map(|s| s.folder().join("update.txt"));
+        Updates::new(RELEASE_FILE, download, file)
     }
 
     /// 单词在滑，要跟着屏幕刷新走。
@@ -472,7 +482,12 @@ impl App {
                     desk.speak();
                 }
             }
-            Do::Auto => desk.auto.toggle(),
+            Do::Auto => {
+                desk.auto.toggle();
+                if let Some(study) = &mut desk.study {
+                    study.keep_going();
+                }
+            }
             Do::Skip => self.answer(false),
             Do::Keep => self.answer(true),
             Do::Dictionary(index) => {
@@ -510,6 +525,41 @@ impl App {
             Do::ZooJoin => {}
             Do::Test => desk.test_key(),
             Do::Forget => desk.forget_key(),
+            Do::Later => self.notice.close(),
+            Do::Download => {
+                if let Some(new) = self.notice.notice().and_then(Notice::offer) {
+                    browse(&new.page());
+                }
+                self.notice.close();
+            }
+        }
+    }
+
+    /// 每帧叫一次：查有没有新版本，有就说一声。
+    pub fn look_for_update(&mut self, now: Instant, busy: bool) {
+        match self.notice.clicked() {
+            Some(Do::Close) => self.notice.close(),
+            Some(what) => self.press_button(what, false),
+            None => {}
+        }
+        if self.notice.is_open() {
+            self.notice.refresh();
+        }
+        // 自检不连网。
+        if self.desk.testing {
+            return;
+        }
+        let busy = busy || self.desk.card.is_open() || self.desk.ai_window.is_open();
+        if let Some(notice) = self.updates.update(now, busy) {
+            self.tell(notice);
+        }
+    }
+
+    /// 在角色旁边说有没有新版本。
+    pub fn tell(&mut self, notice: Notice) {
+        if let Some(monitor) = self.monitor() {
+            let f = &self.follower;
+            self.notice.show(notice, f.center, f.size_dip, monitor);
         }
     }
 
@@ -537,7 +587,6 @@ impl App {
             return;
         };
         let t = text();
-        let mut note = "";
         match action {
             MenuAction::Draw => study.start(Pile::Deck),
             MenuAction::Book => study.start(Pile::Book),
@@ -552,28 +601,28 @@ impl App {
                     eprintln!("{}: {err}", t.book_failed);
                 }
                 if pace == Pace::Off {
-                    desk.card.close();
+                    if study.pile() == Pile::Deck {
+                        desk.card.close();
+                    }
                     return;
                 }
                 // 马上来一张，之后再照这个节奏。
                 study.start(Pile::Deck);
             }
-            MenuAction::Feed => match study.feed(&card::copied(self.hwnd).unwrap_or_default()) {
-                Ok(Ok(())) => self.brain.eat(),
-                Ok(Err(why)) => {
-                    note = match why {
-                        Refused::Nothing => t.feed_nothing,
-                        Refused::TooLong => t.feed_long,
-                    };
-                    if !desk.card.is_open() {
-                        study.start(Pile::Book);
-                    }
-                }
-                Err(err) => {
+            MenuAction::Review(pace) => {
+                if let Err(err) = study.set_review(pace) {
                     eprintln!("{}: {err}", t.book_failed);
-                    note = t.book_failed;
                 }
-            },
+                if pace == Pace::Off {
+                    // 自己在翻单词本的话不关。
+                    if study.pile() == Pile::Book && !study.goes_on() {
+                        desk.card.close();
+                    }
+                    return;
+                }
+                // 马上复习一张，之后再照这个节奏。
+                study.remind();
+            }
             _ => return,
         }
         // 用到哪个词库才去下载哪个。
@@ -587,13 +636,12 @@ impl App {
         }
         desk.voice.hush();
         desk.auto.restart();
-        desk.card.show(study, note);
+        desk.card.show(study, "");
         let f = &self.follower;
         if let Some(monitor) = monitor_at(&self.monitors, f.center) {
             let opening = !desk.card.is_open();
             desk.card.open(f.center, f.size_dip, monitor);
-            // 加入单词时正在吃，不打断。
-            if opening && action != MenuAction::Feed {
+            if opening {
                 self.brain.react(Reaction::Greet);
             }
             // 还没滑过的用户，晃一下告诉他。
@@ -629,8 +677,8 @@ impl App {
         if let Some(ai) = &mut desk.ai {
             ai.leave();
         }
-        // 只有集中学习和翻单词本时才接着下一张。
-        if study.pile() == Pile::Deck && study.pace() != Pace::Focus {
+        // 跳出来的只看一张，集中学习和翻单词本时才接着下一张。
+        if !study.goes_on() {
             desk.card.close();
         } else {
             desk.card.show(study, "");
@@ -659,7 +707,7 @@ impl App {
                 format!("{}{word}", t.picked_already)
             }
             Ok(Err(Refused::Nothing)) => t.pick_nothing.to_owned(),
-            Ok(Err(Refused::TooLong)) => t.feed_long.to_owned(),
+            Ok(Err(Refused::TooLong)) => t.pick_long.to_owned(),
             Err(err) => {
                 eprintln!("{}: {err}", t.book_failed);
                 t.book_failed.to_owned()
@@ -700,7 +748,9 @@ impl App {
         }
         let t = text();
         let lean = desk.swipe.lean();
+        let once = desk.study.as_ref().is_some_and(|s| !s.goes_on());
         let stamp = match (desk.is_book(), lean > 0.0) {
+            (true, _) if once => format!("✓ {}", t.card_done),
             (true, _) => format!("→ {}", t.card_next),
             (false, true) => format!("♥ {}", t.card_keep),
             (false, false) => format!("× {}", t.card_skip),
@@ -746,19 +796,28 @@ impl App {
     /// 到时间就跳出一张。正在忙别的就等空下来。
     fn pop_card(&mut self, now: Instant, busy: bool) {
         let desk = &mut self.desk;
+        let Some(study) = &desk.study else {
+            return;
+        };
         if desk.card.is_open() {
-            desk.rested = None;
+            desk.reminder.showing(study.pile());
             return;
         }
-        // 刚关上：声音也停掉，从这时候起重新计时。
-        let since = *desk.rested.get_or_insert_with(|| {
+        let due = desk.reminder.due(study);
+        let review = study.review();
+        // 刚关上：声音也停掉。
+        if desk.reminder.resting(now) {
             desk.voice.hush();
-            now
-        });
-        let pace = desk.study.as_ref().map_or(Pace::Off, Study::pace);
+        }
         // 自检的其他项目不要突然跳出卡片。
-        if !busy && !desk.testing && pace.is_due(now.duration_since(since)) {
-            self.learn(MenuAction::Draw);
+        if busy || desk.testing {
+            return;
+        }
+        match due {
+            Some(Pile::Deck) => self.learn(MenuAction::Draw),
+            // 节奏没变，只是照它来一张。
+            Some(Pile::Book) => self.learn(MenuAction::Review(review)),
+            None => {}
         }
     }
 
@@ -932,6 +991,11 @@ impl Ai {
     }
 }
 
+/// 上次在菜单里选的。
+pub fn saved_prefs() -> Prefs {
+    crate::zoo::data_dir().map_or_else(Prefs::default, |dir| Prefs::open(dir.join("settings.json")))
+}
+
 fn open_study(testing: bool) -> Option<Study> {
     let dir = if testing {
         std::env::temp_dir().join(format!("MoniCat-self-test-{}", std::process::id()))
@@ -941,4 +1005,27 @@ fn open_study(testing: bool) -> Option<Study> {
     Study::open(dir, seed())
         .inspect_err(|err| eprintln!("{}: {err}", text().book_failed))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 真的去 GitHub 查一次：`cargo test -- --ignored`。
+    #[test]
+    #[ignore = "需要网络"]
+    fn github_answers_with_a_release_for_us() {
+        let mut updates = Updates::new(RELEASE_FILE, download, None);
+        updates.ask();
+        let start = Instant::now();
+        let answer = loop {
+            if let Some(notice) = updates.update(Instant::now(), false) {
+                break notice;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "太久了");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        println!("{answer:?}");
+        assert_ne!(answer, Notice::Failed);
+    }
 }

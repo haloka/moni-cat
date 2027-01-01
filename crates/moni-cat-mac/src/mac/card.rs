@@ -8,9 +8,9 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSEvent,
     NSEventModifierFlags, NSEventType, NSFont, NSFontWeightMedium, NSFontWeightRegular,
-    NSLinkAttributeName, NSPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton,
-    NSScrollView, NSStatusWindowLevel, NSTextAlignment, NSTextField, NSTextInputClient, NSTextView,
-    NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSLinkAttributeName, NSPanel, NSPopUpButton, NSScrollView, NSStatusWindowLevel,
+    NSTextAlignment, NSTextField, NSTextInputClient, NSTextView, NSView,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSData, NSRange, NSString, NSURL};
@@ -702,15 +702,7 @@ impl CardWindow {
             .setTitle(&NSString::from_str(&format!("＋ {}", t.pick_word)));
         let book = study.pile() == Pile::Book;
         self.auto.setHidden(!book || study.current().is_none());
-        let title = if book {
-            format!("{} · {}", t.word_book, study.saved())
-        } else {
-            t.deck_names[Deck::ALL
-                .iter()
-                .position(|d| *d == study.deck())
-                .unwrap_or_default()]
-            .to_owned()
-        };
+        let title = study.title(t);
         self.panel.setTitle(&NSString::from_str(&title));
         let (skip, keep) = if book {
             (t.card_remove, t.card_next)
@@ -730,11 +722,14 @@ impl CardWindow {
             button.setEnabled(study.current().is_some());
         }
         self.keep.setHidden(book);
-        self.hint.setStringValue(&NSString::from_str(if book {
-            t.swipe_next
-        } else {
-            t.swipe_hint
-        }));
+        self.hint
+            .setStringValue(&NSString::from_str(if book && !study.goes_on() {
+                t.swipe_done
+            } else if book {
+                t.swipe_next
+            } else {
+                t.swipe_hint
+            }));
         self.hint.setHidden(study.current().is_none());
         for link in &self.links {
             link.setHidden(study.current().is_none());
@@ -784,7 +779,7 @@ impl CardWindow {
 }
 
 /// 卡片左上角：角色头顶正中，上面放不下就放旁边，不出屏幕。
-fn place(pet: (f64, f64), size: f64, card: (f64, f64), work: RectI32) -> (f64, f64) {
+pub fn place(pet: (f64, f64), size: f64, card: (f64, f64), work: RectI32) -> (f64, f64) {
     let gap = 12.0;
     let (left, top) = (f64::from(work.left), f64::from(work.top));
     let (right, bottom) = (f64::from(work.right), f64::from(work.bottom));
@@ -837,14 +832,6 @@ pub fn look_up(speech: Speech, card: &Card, index: usize) {
     if let Some((_, url)) = card.dictionaries(speech).get(index) {
         browse(url);
     }
-}
-
-/// 剪贴板里的文字。只在用户点了“加入复制的单词”时才读。
-pub fn copied() -> Option<String> {
-    // SAFETY: 系统常量。
-    let kind = unsafe { NSPasteboardTypeString };
-    let text = NSPasteboard::generalPasteboard().stringForType(kind)?;
-    Some(text.to_string())
 }
 
 /// 会从线上更新的东西。

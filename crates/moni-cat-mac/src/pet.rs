@@ -8,6 +8,7 @@ use moni_core::anime::Anime;
 use moni_core::brain::{Act, Brain, Frame, SCOOT_DIP, Senses, View};
 use moni_core::follow::{Follower, Monitor, monitor_at};
 use moni_core::play::{Move, Play, Scene, Touch};
+use moni_core::prefs::Prefs;
 use moni_core::sprite::{Canvas, Pose};
 use moni_core::stage::{Shot, Stage};
 use moni_core::vitals::{Reading, Relief, Vitals};
@@ -106,6 +107,21 @@ impl Pet {
             canvas: Canvas::default(),
             drawn: None,
             origin: (0.0, 0.0),
+        }
+    }
+
+    /// 照上次的设置摆好。菜单里没有的大小和速度不要。
+    pub fn restore(&mut self, prefs: &Prefs) {
+        for action in [
+            Action::Size(prefs.size),
+            Action::Speed(prefs.speed),
+            Action::Play(prefs.play),
+            Action::Mood(prefs.mood),
+            // 换了大小，重新站到角落里。
+            Action::Reset,
+            Action::Follow(prefs.follow),
+        ] {
+            self.act(action);
         }
     }
 
@@ -435,6 +451,7 @@ impl Pet {
             Action::Lang(lang) => self.options.lang = lang,
             Action::Deck(deck) => self.options.deck = deck,
             Action::Pace(pace) => self.options.pace = pace,
+            Action::Review(pace) => self.options.review = pace,
             Action::Show => self.brain.show_all(),
             Action::Trick => self.brain.perform(),
             Action::Scoot => self.brain.scoot(true),
@@ -445,7 +462,7 @@ impl Pet {
                 self.settle(at);
             }
             // 单词卡由窗口那边处理。
-            Action::Draw | Action::Book | Action::Feed | Action::AiSettings | Action::Voices => {}
+            Action::Draw | Action::Book | Action::AiSettings | Action::Voices | Action::Update => {}
             Action::Size(_) | Action::Speed(_) | Action::Exit => {}
         }
     }
@@ -615,6 +632,23 @@ mod tests {
         p.release();
         p.update(DT, &at(1300, 780));
         assert_ne!(p.brain.act, before);
+    }
+
+    #[test]
+    fn saved_choices_are_used_and_odd_ones_ignored() {
+        let mut saved = Prefs::default();
+        (saved.size, saved.speed) = (144, 1400);
+        (saved.follow, saved.play, saved.mood) = (true, false, false);
+        let mut p = Pet::new(desk(), 1);
+        p.restore(&saved);
+        let o = p.options;
+        assert_eq!((o.size, o.speed), (144, 1400));
+        assert_eq!((o.follow, o.play, o.mood), (true, false, false));
+        assert_eq!(p.follower.size_dip, 144.0);
+        assert_eq!(p.follower.center, perch(&p.monitors, 144.0));
+        (saved.size, saved.speed) = (9999, 1);
+        p.restore(&saved);
+        assert_eq!((p.options.size, p.options.speed), (144, 1400));
     }
 
     #[test]

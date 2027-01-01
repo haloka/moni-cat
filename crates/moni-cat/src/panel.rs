@@ -98,6 +98,9 @@ pub enum Do {
     Forget,
     /// 动物园：加入房间。
     ZooJoin,
+    /// 去下载新版本；以后再说。
+    Download,
+    Later,
 }
 
 #[derive(Clone, Debug, PartialEq)]
