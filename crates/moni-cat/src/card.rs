@@ -1,12 +1,8 @@
-//! 单词卡的窗口、剪贴板，以及在后台下载词库。抽哪张、存到哪里见 `moni_core::cards`。
+//! 单词卡的窗口，以及在后台下载词库。抽哪张、存到哪里见 `moni_core::cards`。
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use windows::Win32::Foundation::{HGLOBAL, HWND};
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-};
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::Foundation::HWND;
 
 use crate::panel::{
     ACCENT, Align, BAD, BAR, Do, Event, Face, Field, FieldKind, GOOD, Item, Look, MAIN, Panel,
@@ -41,6 +37,8 @@ struct View {
     /// 有卡片可看，不是空的词库。
     full: bool,
     book: bool,
+    /// 复习这一张就收起来，不接着翻。
+    once: bool,
     speech: Option<Speech>,
     word: String,
     reading: String,
@@ -116,7 +114,8 @@ fn layout(v: &View, t: &Text, hover: Option<Do>) -> (Vec<Item>, Spots, i32) {
         // 箭头提示往哪边滑，也能点；单词本里往哪边滑都是下一张。
         let row = |x, w| at(x, 198, w, 24);
         let (skip, hint) = if v.book {
-            (format!("× {}", t.card_remove), t.swipe_next)
+            let hint = if v.once { t.swipe_done } else { t.swipe_next };
+            (format!("× {}", t.card_remove), hint)
         } else {
             (format!("← {}", t.card_skip), t.swipe_hint)
         };
@@ -480,19 +479,14 @@ impl CardWindow {
         self.deselect();
         self.set_question("");
         let book = study.pile() == Pile::Book;
-        let title = if book {
-            format!("{} · {}", t.word_book, study.saved())
-        } else {
-            let index = Deck::ALL.iter().position(|d| *d == study.deck());
-            t.deck_names[index.unwrap_or_default()].to_owned()
-        };
-        self.panel.set_title(&title);
+        self.panel.set_title(&study.title(t));
         let v = &mut self.view;
         v.chatting = false;
         v.busy = false;
         v.talk.clear();
         v.spots.clear();
         v.book = book;
+        v.once = !study.goes_on();
         v.full = study.current().is_some();
         v.links.clear();
         if let Some((speech, card)) = study.current() {
@@ -533,7 +527,7 @@ fn word_style(v: &View, face: Face) -> Style {
 }
 
 /// 卡片左上角：角色头顶正中，上面放不下就放旁边，不出屏幕。
-fn place(pet: (f64, f64), size: f64, card: (f64, f64), work: RectI32) -> (f64, f64) {
+pub fn place(pet: (f64, f64), size: f64, card: (f64, f64), work: RectI32) -> (f64, f64) {
     let gap = 12.0;
     let (left, top) = (f64::from(work.left), f64::from(work.top));
     let (right, bottom) = (f64::from(work.right), f64::from(work.bottom));
@@ -553,30 +547,6 @@ fn place(pet: (f64, f64), size: f64, card: (f64, f64), work: RectI32) -> (f64, f
         x.min(right - card.0).max(left),
         y.min(bottom - card.1).max(top),
     )
-}
-
-/// 剪贴板里的文字。只在用户点了“加入复制的单词”时才读。
-pub fn copied(owner: HWND) -> Option<String> {
-    const CF_UNICODETEXT: u32 = 13;
-    // SAFETY: 打开和关闭成对；数据在关闭之前有效，长度照系统给的算。
-    unsafe {
-        IsClipboardFormatAvailable(CF_UNICODETEXT).ok()?;
-        OpenClipboard(Some(owner)).ok()?;
-        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|data| {
-            let data = HGLOBAL(data.0);
-            let start = GlobalLock(data).cast::<u16>();
-            if start.is_null() {
-                return None;
-            }
-            let units = std::slice::from_raw_parts(start, GlobalSize(data) / 2);
-            let text = units.split(|c| *c == 0).next().unwrap_or_default();
-            let text = String::from_utf16_lossy(text);
-            let _ = GlobalUnlock(data);
-            Some(text)
-        });
-        let _ = CloseClipboard();
-        text
-    }
 }
 
 /// 会从线上更新的东西。

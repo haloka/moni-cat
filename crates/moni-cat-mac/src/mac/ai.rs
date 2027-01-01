@@ -33,6 +33,8 @@ use super::Delegate;
 
 /// 钥匙圈里的名字；账户是哪一家。
 const SERVICE: &str = "MoniCat AI";
+/// 系统的错误码：钥匙圈里没有这一项。
+const NOT_FOUND: i32 = -25300;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 一次提问。
@@ -88,10 +90,14 @@ fn answer(job: &Job) -> Result<(String, Vec<Link>), Trouble> {
     let account = job.provider.code();
     let key = match &job.new_key {
         Some(key) => key.clone(),
-        None => get_generic_password(SERVICE, account)
-            .ok()
-            .and_then(|k| String::from_utf8(k).ok())
-            .ok_or(Trouble::NoKey)?,
+        None => match get_generic_password(SERVICE, account) {
+            Ok(key) => String::from_utf8(key).map_err(|_| Trouble::NoKey)?,
+            Err(e) if e.code() == NOT_FOUND => return Err(Trouble::NoKey),
+            Err(e) => {
+                eprintln!("{account}: {e}");
+                return Err(Trouble::Locked);
+            }
+        },
     };
     let r = request(
         job.provider,
@@ -107,11 +113,16 @@ fn answer(job: &Job) -> Result<(String, Vec<Link>), Trouble> {
     } else {
         (reply(job.provider, status, &body)?, Vec::new())
     };
-    if job.new_key.is_some() {
-        set_generic_password(SERVICE, account, key.as_bytes())
-            .map_err(|e| Trouble::Other(e.to_string()))?;
+    if let Some(key) = &job.new_key {
+        keep(SERVICE, account, key).map_err(|e| Trouble::Other(e.to_string()))?;
     }
     Ok(got)
+}
+
+/// 存进钥匙圈。旧的那笔只准存它的那一版程序读和改，所以不改它，换成新的一笔。
+fn keep(service: &str, account: &str, key: &str) -> security_framework::base::Result<()> {
+    let _ = delete_generic_password(service, account);
+    set_generic_password(service, account, key.as_bytes())
 }
 
 /// 从钥匙圈里删掉。本来就没有也算删好了。
@@ -503,6 +514,33 @@ mod tests {
         assert!(seen.to_lowercase().contains("x-goog-api-key: key"));
         // 没人听的端口。
         assert_eq!(post(&r), None);
+    }
+
+    /// 别的程序存的 token 换得掉，换完自己读得到，系统也不用问。用的是假的 token。
+    #[test]
+    #[ignore = "会碰真的钥匙圈"]
+    fn a_key_saved_by_another_build_can_be_replaced() {
+        let service = format!("MoniCat test {}", std::process::id());
+        let made = std::process::Command::new("security")
+            .args([
+                "add-generic-password",
+                "-a",
+                "google",
+                "-w",
+                "old",
+                "-T",
+                "",
+            ])
+            .args(["-s", &service])
+            .status()
+            .unwrap();
+        assert!(made.success());
+        keep(&service, "google", "new").unwrap();
+        let got = get_generic_password(&service, "google");
+        delete_generic_password(&service, "google").unwrap();
+        assert_eq!(got.unwrap(), b"new");
+        let gone = get_generic_password(&service, "google").unwrap_err();
+        assert_eq!(gone.code(), NOT_FOUND);
     }
 
     /// 连真的服务，确认假的 token 会被认出来：`cargo test -- --ignored`。

@@ -6,7 +6,9 @@ cd "$(dirname "$0")/../.."
 # 发布版面向 macOS 26；给旧系统自己打包时可以在外面改低。
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-26.0}
 target=aarch64-apple-darwin
-version=$(cargo pkgid -p moni-cat-mac | sed 's/.*[#@]//')
+# 发布时用标签当版本号，程序里检查更新也看它；自己打包时没有。
+version=$(printf '%s' "${MONI_VERSION:-}" | sed -n 's/^ *v\([0-9][0-9.]*\) *$/\1/p')
+version=${version:-$(cargo pkgid -p moni-cat-mac | sed 's/.*[#@]//')}
 app=target/MoniCat.app
 
 cargo build -p moni-cat-mac --release --target "$target"

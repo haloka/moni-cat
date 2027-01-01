@@ -14,6 +14,7 @@ use moni_core::ai::{Link, Who};
 use moni_core::cards::{Deck, Pace, Study};
 use moni_core::geometry::scale_dip;
 use moni_core::sound::ENDLESS;
+use moni_core::update::{Notice, Version};
 
 type Step = (
     &'static str,
@@ -212,6 +213,24 @@ const STEPS: &[Step] = &[
         |_, app| app.desk.card.is_chatting(),
     ),
     (
+        "跳出一张复习",
+        |_, app| app.learn(MenuAction::Review(Pace::Minutes5)),
+        0.4,
+        |_, app| {
+            let study = app.desk.study.as_ref();
+            app.desk.card.is_open() && !word(app).is_empty() && study.is_some_and(|s| !s.goes_on())
+        },
+    ),
+    (
+        "复习完滑走就收起来",
+        |t, app| {
+            t.saved = saved(app);
+            drag(app, (100, BAR + 210), 150);
+        },
+        1.2,
+        |t, app| !app.desk.card.is_open() && saved(app) == t.saved,
+    ),
+    (
         "翻单词本",
         |_, app| app.learn(MenuAction::Book),
         0.4,
@@ -222,6 +241,27 @@ const STEPS: &[Step] = &[
         |_, app| drag(app, (320, 16), 0),
         0.4,
         |_, app| !app.desk.card.is_open() && app.follower.avoid.is_none(),
+    ),
+    (
+        "提醒有新版本",
+        |_, app| {
+            if let (Some(new), Some(old)) = (Version::parse("v9.9.9"), Version::parse("v1.0.0")) {
+                app.tell(Notice::Newer(new, old));
+            }
+        },
+        0.4,
+        |_, app| app.notice.is_open(),
+    ),
+    (
+        "点以后再说",
+        |_, app| {
+            let window = app.notice.hwnd();
+            for (msg, wp) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+                post(app, window, msg, wp, (60, BAR + 164));
+            }
+        },
+        0.4,
+        |_, app| !app.notice.is_open(),
     ),
 ];
 
@@ -244,7 +284,12 @@ impl CardTest {
             return None;
         }
         let front = unsafe { GetForegroundWindow() };
-        let stole = front == app.desk.card.hwnd() || front == app.desk.ai_window.hwnd();
+        let ours = [
+            app.desk.card.hwnd(),
+            app.desk.ai_window.hwnd(),
+            app.notice.hwnd(),
+        ];
+        let stole = ours.contains(&front);
         let passed = check(self, app) && !stole;
         self.failed |= !passed;
         let mark = if passed { "通过" } else { "失败" };

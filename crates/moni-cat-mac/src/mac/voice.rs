@@ -1,5 +1,6 @@
 //! 念单词和例句。英语单词有真人录音就放录音，存在本地，下次不用再下载。
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -22,6 +23,9 @@ const PATIENCE: Duration = Duration::from_secs(3);
 /// 比平常说话（0.5）慢一点，听得清楚。
 const RATE: f32 = 0.46;
 
+/// 叫它念了，最多等多久才开始。
+const START: Duration = Duration::from_secs(3);
+
 /// 是谁念的。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Said {
@@ -41,6 +45,8 @@ pub struct Voice {
     /// 还没念的几句，用哪个声音念。
     lines: Lines,
     reader: Option<Retained<AVSpeechSynthesisVoice>>,
+    /// 什么时候叫它念的，真的念起来后为空。
+    asked: Cell<Option<Instant>>,
     /// 录音存在哪里；自检时为空，不联网。
     folder: Option<PathBuf>,
     /// 这次运行里确定没有录音的词。
@@ -59,6 +65,7 @@ impl Voice {
             player: None,
             lines: Lines::default(),
             reader: None,
+            asked: Cell::new(None),
             folder,
             missing: HashMap::new(),
             waiting: None,
@@ -122,7 +129,14 @@ impl Voice {
 
     pub fn is_sounding(&self) -> bool {
         // SAFETY: 没有别的要求。
-        unsafe { self.speaker.isSpeaking() || self.player.as_ref().is_some_and(|p| p.isPlaying()) }
+        let speaking = unsafe {
+            self.speaker.isSpeaking() || self.player.as_ref().is_some_and(|p| p.isPlaying())
+        };
+        if speaking {
+            self.asked.set(None);
+        }
+        // 电脑忙的时候，叫它念了要过一会儿才说自己在念，这段时间不能当作念完了。
+        speaking || self.asked.get().is_some_and(|at| at.elapsed() < START)
     }
 
     fn read(&self, line: &str) {
@@ -134,11 +148,13 @@ impl Voice {
             // 自检时照样念，但不出声。
             words.setVolume(if self.folder.is_some() { 1.0 } else { 0.0 });
             self.speaker.speakUtterance(&words);
+            self.asked.set(Some(Instant::now()));
         }
     }
 
     /// 不念了：换卡片或关窗口的时候。
     pub fn hush(&mut self) {
+        self.asked.set(None);
         self.waiting = None;
         self.lines.clear();
         // SAFETY: 没在念的时候调用也没关系。
