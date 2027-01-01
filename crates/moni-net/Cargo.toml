@@ -1,0 +1,21 @@
+[package]
+name = "moni-net"
+description = "动物园的联网部分：加入房间、电脑之间直连、交战绩，不依赖具体平台"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+moni-core.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+bytes = "1"
+if-addrs = "0.15"
+quinn = { version = "0.11.12", default-features = false }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+# 认证和加密的直连。只用已经推送的版本，换版本时四行一起换。
+sdr-crypto = { git = "https://github.com/haloka/mini-sdr.git", rev = "6c0c898c0047dc1760b6b45ef02777e18701a15f" }
+sdr-quic = { git = "https://github.com/haloka/mini-sdr.git", rev = "6c0c898c0047dc1760b6b45ef02777e18701a15f" }
+sdr-udp-relay = { git = "https://github.com/haloka/mini-sdr.git", rev = "6c0c898c0047dc1760b6b45ef02777e18701a15f" }
