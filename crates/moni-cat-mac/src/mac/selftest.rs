@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use objc2_app_kit::{NSApplication, NSWindow};
+use objc2_app_kit::{NSApplication, NSWindow, NSWindowNumberListOptions};
 use objc2_core_foundation::CGPoint;
 
 use moni_core::cards::Pace;
@@ -37,6 +37,8 @@ enum Step {
     Card,
     /// 提醒有新版本，再关上。
     Notice,
+    /// 动物园的几层窗口铺满屏幕，鼠标照样点得到下面。
+    Zoo,
 }
 
 pub struct SelfTest {
@@ -52,6 +54,8 @@ pub struct SelfTest {
     stopped: bool,
     sounding: bool,
     spoken: usize,
+    /// 动物园的排行榜、画面、灰层三个窗口的编号。
+    layers: [isize; 3],
     /// 真实读到的电脑状态。
     pub reading: Reading,
 }
@@ -84,6 +88,7 @@ impl SelfTest {
         steps.push(("念单词和例句".to_owned(), Step::Voice));
         steps.push(("抽单词卡并保存".to_owned(), Step::Card));
         steps.push(("提醒有新版本".to_owned(), Step::Notice));
+        steps.push(("动物园铺满屏幕也点得穿".to_owned(), Step::Zoo));
         Self {
             steps,
             index: 0,
@@ -95,6 +100,7 @@ impl SelfTest {
             stopped: false,
             sounding: false,
             spoken: 0,
+            layers: [0; 3],
             reading: Reading::default(),
         }
     }
@@ -113,7 +119,7 @@ impl SelfTest {
                 cursor,
                 ..Default::default()
             },
-            Step::PassThrough | Step::Voice | Step::Card | Step::Notice => Input {
+            Step::PassThrough | Step::Voice | Step::Card | Step::Notice | Step::Zoo => Input {
                 cursor: cat,
                 ..Default::default()
             },
@@ -275,6 +281,39 @@ impl SelfTest {
                     (open && !app.notice.is_open(), "跳出来又关上".to_owned())
                 })
             }
+            Step::Zoo => {
+                if self.ticks == 1 {
+                    let screen = app.pet.screens()[0];
+                    match app.zoo.rehearse(app.flip, screen) {
+                        Ok(layers) => self.layers = layers,
+                        Err(err) => println!("动物园的窗口: {err}"),
+                    }
+                }
+                (t > 1.0).then(|| {
+                    let w = app.pet.screens()[0].monitor.work;
+                    let mut blocked = 0;
+                    for i in 1..8 {
+                        for j in 1..8 {
+                            let at = (
+                                w.left + (w.right - w.left) * i / 8,
+                                w.top + (w.bottom - w.top) * j / 8,
+                            );
+                            blocked += u32::from(self.layers.contains(&window_at(app, at)));
+                        }
+                    }
+                    let order = stacked(app, &self.layers);
+                    let (open, drawn) = app.zoo.finish_rehearsal();
+                    (
+                        blocked == 0 && order && open && drawn,
+                        format!(
+                            "49 个点挡住 {blocked} 个，次序{}，画面{}，加入窗口{}",
+                            if order { "对" } else { "不对" },
+                            if drawn { "没走样" } else { "走样了" },
+                            if open { "打得开" } else { "打不开" },
+                        ),
+                    )
+                })
+            }
         };
         let (passed, detail) = result?;
         self.line(passed, &self.steps[self.index].0.clone(), &detail);
@@ -309,6 +348,21 @@ impl SelfTest {
 fn center(pet: &Pet) -> (i32, i32) {
     let c = pet.follower.center;
     (c.0.round() as i32, c.1.round() as i32)
+}
+
+/// 从上往下是不是猫、排行榜、画面、灰层。
+fn stacked(app: &App, layers: &[isize; 3]) -> bool {
+    let want = [app.cat.number(), layers[0], layers[1], layers[2]];
+    let Some(all) = NSWindow::windowNumbersWithOptions(NSWindowNumberListOptions(0), app.mtm)
+    else {
+        return false;
+    };
+    let seen: Vec<isize> = all
+        .iter()
+        .map(|n| n.integerValue())
+        .filter(|n| want.contains(n))
+        .collect();
+    seen == want
 }
 
 /// 在这一点按下鼠标会落到哪个窗口，返回窗口号。

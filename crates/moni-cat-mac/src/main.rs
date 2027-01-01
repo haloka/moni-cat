@@ -9,6 +9,11 @@ use moni_core::{prefs::Prefs, skin, text};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // 开发和测试动物园用的开关，要最先取走：多开时设置也分开放。
+    let Some(args) = moni_cat_mac::mac::ZooOptions::take(&args) else {
+        eprintln!("--zoo-…: docs/zoo/README.md");
+        return ExitCode::from(2);
+    };
     // 自检不看也不改用户的设置。
     let prefs = if args.contains(&"--self-test") {
         Prefs::default()

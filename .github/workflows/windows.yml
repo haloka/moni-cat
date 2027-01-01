@@ -1,4 +1,4 @@
-# 每次推送都检查并编出 Windows 程序；推送 v 开头的标签时再发到 Release。
+# 每次推送都检查两个系统的代码，并编出 Windows 程序；推送 v 开头的标签时再发到 Release。
 name: Windows
 
 on: push
@@ -11,6 +11,19 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  # macOS 只在手动触发时才打包，这里先保证它没被改坏。
+  # 动物园的加密库要用苹果的 C 编译器，在 Windows 上检查不了，所以另开一台 Mac。
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.97.0 --profile minimal -c clippy
+      - run: cargo clippy -p moni-core -p moni-net -p moni-cat-mac --all-targets --locked -- -D warnings
+      - run: cargo test -p moni-net -p moni-cat-mac --locked
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -19,13 +32,10 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.97.0
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.97.0 --profile minimal -c clippy -c rustfmt -t aarch64-apple-darwin
+      - run: rustup toolchain install 1.97.0 --profile minimal -c clippy -c rustfmt
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      # macOS 只在手动触发时才真编，这里先保证它没被改坏。
-      # moni-net 里的加密库要用苹果的 C 编译器，在 Windows 上编不了；Mac 版还没用到它，这里跳过。
-      - run: cargo clippy --workspace --exclude moni-net --all-targets --locked --target aarch64-apple-darwin -- -D warnings
       # 要用真的 Windows 的声音、网络和窗口；这些会受环境影响，失败只提示，不挡住打包。
       - name: 发音、连网和单词卡自检
         continue-on-error: true
