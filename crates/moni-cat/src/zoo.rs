@@ -327,8 +327,8 @@ struct Room {
     hub_ok: bool,
     board: Option<Board>,
     level: u32,
-    /// 这一局开始前一共多少经验，结算时画升级用。
-    xp: Option<u32>,
+    /// 这一局开始前一共多少经验、今天有多少，结算时画升级用。
+    xp: Option<(u32, u32)>,
     view: View,
     monitor: Monitor,
     elsewhere: Option<Instant>,
@@ -353,6 +353,9 @@ pub struct Zoo {
     manners: Manners,
     bot: Option<Bot>,
     logged: Instant,
+    ticked: Instant,
+    /// 出了房间，还没告诉用户为什么。
+    note: Option<Why>,
     /// 自己的专属按键在自检里不读键盘。
     testing: bool,
 }
@@ -371,6 +374,8 @@ impl Zoo {
             manners: Manners::default(),
             bot: options().auto.then(|| Bot::new(crate::app::seed())),
             logged: Instant::now(),
+            ticked: Instant::now(),
+            note: None,
             testing,
         }
     }
@@ -447,14 +452,13 @@ impl Zoo {
         let Some(room) = &mut self.room else {
             return;
         };
-        let rev = room.roster.as_ref().map_or(1, |r| r.rev);
         let mut id = [0; 16];
         id.copy_from_slice(&Keys::new(None).map_or([0; 32], |k| k.seed())[..16]);
         // 写成 UUID 第 4 版的样子。
         id[6] = id[6] & 0x0f | 0x40;
         id[8] = id[8] & 0x3f | 0x80;
         let unix = now() + u64::try_from(in_ms / 1000).unwrap_or(0);
-        if let Some(Out::Event(e)) = room.game.start(id, unix, crate::app::seed(), rev, in_ms) {
+        if let Some(Out::Event(e)) = room.game.start(id, unix, crate::app::seed(), in_ms) {
             room.session.event(e);
             self.fight = true;
         }
@@ -646,7 +650,7 @@ impl Zoo {
         }
     }
 
-    fn news(&mut self, monitor: Option<Monitor>) {
+    fn news(&mut self) {
         let Some(room) = &mut self.room else {
             return;
         };
@@ -661,6 +665,7 @@ impl Zoo {
                 News::Linked(no) => {
                     room.linked.insert(no);
                     room.waiting.remove(&no);
+                    room.game.meet(no);
                     if let Some(e) = room.game.current() {
                         room.session.tell(no, e);
                     }
@@ -671,14 +676,19 @@ impl Zoo {
                 }
                 News::State(no, s) => room.game.state_from(no, s),
                 News::Event(no, e) => room.game.event_from(no, e),
-                News::Slip(id, slip, _) => room.game.slip(id, slip),
+                News::Slip(id, slip, signed) => {
+                    let no = slip.no;
+                    if room.game.slip(id, slip) {
+                        room.session.keep(id, no, &signed);
+                    }
+                }
                 News::Hub(ok) => room.hub_ok = ok,
                 News::Board(Ok(b)) => {
                     room.level = b.level.lv;
                     let before: u32 = (1..b.level.lv).map(next_xp).sum();
-                    // 结算还在屏幕上时先不动，升级要从打之前算起。
-                    if !matches!(room.game.phase, Phase::Over(..)) {
-                        room.xp = Some(before + b.level.xp);
+                    // 结算还在屏幕上时先不动，升级要从打之前算起；收起来以后再问一次。
+                    if !matches!(room.game.phase, Phase::Over(..) | Phase::Settling(_)) {
+                        room.xp = Some((before + b.level.xp, b.today.xp));
                     }
                     room.board = Some(b);
                 }
@@ -689,30 +699,43 @@ impl Zoo {
         }
         if let Some(why) = out {
             self.gone();
-            let (note, name) = (explain(why, text()), self.settings.name.clone());
-            if options().quiet {
-                return;
-            }
-            if let (Some(w), Some(m)) = (self.window(), monitor) {
-                w.close();
-                w.open_join(m, "", &name, note);
-            }
+            self.note = Some(why);
+        }
+    }
+
+    /// 被踢、房间关了，开个小窗口说一声。全屏看视频、投屏讲东西的时候不打扰，等退出全屏再说。
+    fn tell(&mut self, monitor: Option<Monitor>, hidden: bool) {
+        if hidden || options().quiet {
+            return;
+        }
+        let (Some(why), Some(m)) = (self.note, monitor) else {
+            return;
+        };
+        self.note = None;
+        let name = self.settings.name.clone();
+        if let Some(w) = self.window() {
+            w.close();
+            w.open_join(m, "", &name, explain(why, text()));
         }
     }
 
     /// 每帧叫一次。返回应战时自己的猫该怎么画。
     pub fn tick(&mut self, a: &Around, monitors: &[Monitor], cat: HWND) -> Option<Battle> {
         let here = monitor_at(monitors, (f64::from(a.cursor.0), f64::from(a.cursor.1)));
+        // 主循环的 `dt` 封了顶，全屏和锁屏时会偏慢；对局要照真实时间。
+        let passed = self.ticked.elapsed().as_secs_f64();
+        self.ticked = Instant::now();
         self.joined(monitors);
-        self.news(here);
+        self.news();
+        self.tell(here, a.hidden);
         self.windows();
         if options().start && self.room.as_ref().is_some_and(Room::is_ready) {
             self.start(COUNTDOWN_MS);
         }
         let right_key = self.settings.right_key;
-        let fire = if self.testing || self.bot.is_some() || !self.is_fighting() {
+        let fire = if self.testing || self.bot.is_some() || a.hidden || !self.is_fighting() {
             self.trigger = Trigger::default();
-            Fire::None
+            Fire::Cancel
         } else {
             self.trigger.poll(right_key, a.ctrl, a.alt)
         };
@@ -738,10 +761,15 @@ impl Zoo {
         let cursor = (f64::from(a.cursor.0), f64::from(a.cursor.1));
         let mut input = match &mut self.bot {
             Some(bot) if fight => bot.play(&room.game),
+            // 打字时只是站着不动，和没动鼠标一样，别人看不出区别。
             _ => Input {
-                cursor: room.view.to_field(cursor),
+                cursor: if typing {
+                    (room.game.me.x, room.game.me.y)
+                } else {
+                    room.view.to_field(cursor)
+                },
                 fight,
-                away: a.away || typing,
+                away: a.away,
                 fire,
                 calm: Calm::default(),
             },
@@ -756,7 +784,11 @@ impl Zoo {
         room.game.me.skin = a.skin as u8;
         room.session.set_skin(a.skin as u8);
         let mut out = Vec::new();
-        room.game.step(a.dt, &input, &mut out);
+        let showing = matches!(room.game.phase, Phase::Over(..));
+        room.game.step(passed, &input, &mut out);
+        if showing && !matches!(room.game.phase, Phase::Over(..)) {
+            room.session.ask_board();
+        }
         for o in out {
             match o {
                 Out::State(s) => room.session.state(s),
@@ -844,7 +876,7 @@ impl Room {
 
     fn take_roster(&mut self, r: Arc<Roster>) {
         let me = self.session.ticket.no;
-        self.game.set_rules(r.rules);
+        self.game.set_rules(r.rev, r.rules);
         self.game.crown = r.members.iter().find(|m| m.crown).map_or(0, |m| m.no);
         self.people = r
             .members
@@ -1007,7 +1039,7 @@ impl Room {
             "at": now(), "me": g.me.no, "hp": g.me.hp.round(), "ko": g.me.count.ko,
             "out": g.me.count.out, "fight": g.me.fight, "phase": phase, "bullets": g.bullets.len(), "mp": g.me.mp.round(), "shown": fade,
             "linked": self.linked, "hub": self.hub_ok, "level": self.level,
-            "xp": self.xp.map(level_of).map(|l| l.1), "peers": peers,
+            "xp": self.xp.map(|(all, _)| level_of(all).1), "peers": peers,
         });
         let made = std::fs::OpenOptions::new()
             .create(true)

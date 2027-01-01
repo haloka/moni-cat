@@ -107,6 +107,24 @@ pub fn sign(keys: &Keys, room: &str, start: &Start, slip: &Slip) -> Signed {
     Signed { body, sig_b64 }
 }
 
+/// 服务端的限制，超了它不会收，存下来只会堵着后面的。
+fn is_sane(b: &Body) -> bool {
+    let mut by: Vec<No> = b.hurt.iter().map(|h| h.by).collect();
+    by.sort_unstable();
+    by.dedup();
+    let secs = f64::from(b.secs);
+    (60..=600).contains(&b.secs)
+        && b.kos.len() <= usize::from(b.secs) / 2 + 1
+        && b.hurt.len() <= 80
+        && by.len() == b.hurt.len()
+        && b.hurt
+            .iter()
+            .all(|h| h.by != b.no && h.ram <= 100_000 && h.shot <= 100_000)
+        && b.kos
+            .iter()
+            .all(|k| k.by != b.no && k.help.len() <= 40 && (0.0..=secs + 5.0).contains(&k.at))
+}
+
 /// 核对是不是 `no` 本人签的、是不是这个房间的，返回是哪一局和内容。
 pub fn check(signed: &Signed, room: &str, no: No, ed: &[u8]) -> Option<([u8; 16], Slip)> {
     if signed.body.len() > LONGEST {
@@ -115,7 +133,7 @@ pub fn check(signed: &Signed, room: &str, no: No, ed: &[u8]) -> Option<([u8; 16]
     let sig = decode(&signed.sig_b64)?;
     sdr_crypto::verify_ed25519(ed, &message(&signed.body), &sig).ok()?;
     let b: Body = serde_json::from_str(&signed.body).ok()?;
-    if b.v != 1 || b.room != room || b.no != no {
+    if b.v != 1 || b.room != room || b.no != no || !is_sane(&b) {
         return None;
     }
     let downs = b
@@ -167,11 +185,31 @@ mod tests {
         };
         let signed = sign(&me, "room", &start, &slip);
         let ed = me.0.ed25519_public_key_array();
-        assert_eq!(check(&signed, "room", 3, &ed), Some(([0xa5; 16], slip)));
+        let good = Some(([0xa5; 16], slip.clone()));
+        assert_eq!(check(&signed, "room", 3, &ed), good);
         assert_eq!(check(&signed, "room", 2, &ed), None);
         assert_eq!(check(&signed, "another", 3, &ed), None);
         let wrong = other.0.ed25519_public_key_array();
         assert_eq!(check(&signed, "room", 3, &wrong), None);
+        // 没完没了的、自己打自己的，签名对也不要。
+        let many = Slip {
+            downs: vec![slip.downs[0].clone(); 400],
+            ..slip.clone()
+        };
+        let myself = Slip {
+            hurt: vec![(3, 1, 1)],
+            ..slip.clone()
+        };
+        let twice = Slip {
+            hurt: vec![(1, 1, 1), (1, 1, 1)],
+            ..slip.clone()
+        };
+        for bad in [many, myself, twice] {
+            assert_eq!(
+                check(&sign(&me, "room", &start, &bad), "room", 3, &ed),
+                None
+            );
+        }
         let mut edited = signed.clone();
         edited.body = edited.body.replace("42.5", "43.5");
         assert_eq!(check(&edited, "room", 3, &ed), None);

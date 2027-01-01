@@ -51,11 +51,17 @@ fn main() -> Result<(), String> {
         for (session, game, bot, _) in &mut pets {
             for n in session.news() {
                 match n {
-                    News::Roster(r) => game.set_rules(r.rules),
+                    News::Roster(r) => game.set_rules(r.rev, r.rules),
                     News::State(no, s) => game.state_from(no, s),
                     News::Event(no, e) => game.event_from(no, e),
-                    News::Slip(id, slip, _) => game.slip(id, slip),
+                    News::Slip(id, slip, signed) => {
+                        let no = slip.no;
+                        if game.slip(id, slip) {
+                            session.keep(id, no, &signed);
+                        }
+                    }
                     News::Linked(no) => {
+                        game.meet(no);
                         if let Some(e) = game.current() {
                             session.tell(no, e);
                         }

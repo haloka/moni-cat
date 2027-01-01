@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::No;
 use super::game::{Game, Phase, Seen};
-use super::level::{Score, level_of, rank_of, title};
+use super::level::{Score, gain, level_of, rank_of, title};
 use super::paint::{BLUE, GOLD, INK, Letters, MINT, RED, Rgb, Sheet, WHITE};
 use super::rules::{Bullet, MAX_MP, Random, SLOW_SEC, Shot};
 use super::view::View;
@@ -475,8 +475,8 @@ impl Show {
 
     // ---- 结算 ----
 
-    /// 结算画在正中偏上。没有结算时什么都不画。
-    pub fn card(g: &Game, people: &People, xp_before: Option<u32>, f: &mut Frames) {
+    /// 结算画在正中偏上。没有结算时什么都不画。`before` 是打之前一共多少经验、今天已经有多少。
+    pub fn card(g: &Game, people: &People, before: Option<(u32, u32)>, f: &mut Frames) {
         let Phase::Over(_, scores) = &g.phase else {
             return;
         };
@@ -532,13 +532,14 @@ impl Show {
         let Some(mine) = mine.filter(|s| s.xp > 0) else {
             return;
         };
-        let gain = fill(t.zoo.gain, &[("n", &mine.xp.to_string())]);
+        let more = before.map_or(mine.xp, |(_, today)| gain(mine.xp, today));
+        let gain = fill(t.zoo.gain, &[("n", &more.to_string())]);
         let y = top + h - 48.0 * k;
         f.line(&gain, (cx, y), 15.0, 0.5, MINT, 1.0);
-        let Some(before) = xp_before else {
+        let Some((before, _)) = before else {
             return;
         };
-        let (lv, have, need) = level_of(before + mine.xp);
+        let (lv, have, need) = level_of(before + more);
         let level = fill(t.zoo.level, &[("n", &lv.to_string()), ("a", title(lv, t))]);
         f.line(
             &level,

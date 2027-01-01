@@ -82,7 +82,7 @@ impl Net {
             match sent {
                 Sent::State(b) => g.state_from(no, State::decode(&b).expect("自己发的")),
                 Sent::Event(b) => g.event_from(no, Event::decode(&b).expect("自己发的")),
-                Sent::Slip(id, slip) => g.slip(id, slip),
+                Sent::Slip(id, slip) => drop(g.slip(id, slip)),
             }
         }
         for i in 0..self.games.len() {
@@ -135,7 +135,7 @@ fn every_computer_ends_a_match_with_the_same_result() {
         for seed in 1..=4 {
             let mut net = Net::new(n, seed, short(), delay, lose);
             net.run(1.0);
-            let start = net.games[0].start([seed as u8; 16], 1_798_782_167, seed, 1, 3000);
+            let start = net.games[0].start([seed as u8; 16], 1_798_782_167, seed, 3000);
             net.send(0, start.expect("能开局"));
             net.run(3.0 + 60.0 + 4.0);
 
@@ -245,8 +245,8 @@ fn the_peaceful_and_the_absent_are_never_hurt() {
 fn latecomers_join_and_two_starts_become_one() {
     let mut net = Net::new(3, 9, short(), 2, 0.0);
     net.run(0.5);
-    let a = net.games[0].start([7; 16], 1, 1, 1, 2000).unwrap();
-    let b = net.games[1].start([3; 16], 1, 2, 1, 2000).unwrap();
+    let a = net.games[0].start([7; 16], 1, 1, 2000).unwrap();
+    let b = net.games[1].start([3; 16], 1, 2, 2000).unwrap();
     net.send(0, a);
     net.send(1, b);
     net.run(12.0);
@@ -256,7 +256,7 @@ fn latecomers_join_and_two_starts_become_one() {
     };
     assert!(net.games.iter().all(|g| id(g) == ([3; 16], 2)));
     // 正在打的时候再点开局没有用。
-    assert!(net.games[2].start([1; 16], 1, 1, 1, 2000).is_none());
+    assert!(net.games[2].start([1; 16], 1, 1, 2000).is_none());
 
     let mut late = Game::new(9, 0, short(), (100.0, 100.0));
     let now = net.games[0].current().unwrap();
@@ -368,4 +368,159 @@ fn a_duel_lasts_about_as_long_as_in_the_design() {
     let median = ends[ends.len() / 2];
     println!("一对一 {:.0} / {median:.0} / {:.0} 秒", ends[6], ends[54]);
     assert!((18.0..45.0).contains(&median), "{median}");
+}
+
+fn foe(x: f64) -> State {
+    State {
+        x,
+        y: 450.0,
+        flags: super::wire::Flags(super::wire::Flags::FIGHT),
+        hp: 100,
+        ..State::default()
+    }
+}
+
+/// 打过的局、快打完的局、规则对不上的局，都不再打。
+#[test]
+fn old_short_or_altered_matches_are_not_started() {
+    let start = |id, from, rev, rules| {
+        Event::Start(super::wire::Start {
+            id: [id; 16],
+            from,
+            unix: 1,
+            seed: 1,
+            rev,
+            rules,
+        })
+    };
+    let idle = Input::default();
+    let fresh = || {
+        let mut g = Game::new(1, 0, short(), (800.0, 450.0));
+        g.set_rules(3, short());
+        g.meet(2);
+        g
+    };
+    let run = |g: &mut Game, secs: f64| {
+        let mut out = Vec::new();
+        for _ in 0..(secs / DT) as u32 {
+            g.step(DT, &idle, &mut out);
+        }
+    };
+    let mut g = fresh();
+    g.event_from(2, start(9, 1000, 3, short()));
+    run(&mut g, 80.0);
+    assert!(matches!(g.phase, Phase::Free));
+    // 有人睡眠醒来，以为那一局还在。
+    g.meet(2);
+    g.event_from(2, start(9, -20_000, 3, short()));
+    assert!(matches!(g.phase, Phase::Free));
+    // 刚连上的人说有一局正在打，可以进；平时说就不信。
+    g.event_from(2, start(8, -20_000, 3, short()));
+    assert!(g.is_match_on());
+    let mut g = fresh();
+    run(&mut g, 20.0);
+    g.event_from(2, start(7, -20_000, 3, short()));
+    g.meet(2);
+    g.event_from(2, start(6, -55_000, 3, short()));
+    let rough = Rules {
+        dmg: 200,
+        ..short()
+    };
+    g.event_from(2, start(5, 1000, 3, rough));
+    assert!(matches!(g.phase, Phase::Free));
+    // 名单还没更新到这一版的，先信它，打完再照名单来。
+    g.event_from(2, start(4, 1000, 4, rough));
+    assert!(matches!(g.phase, Phase::Soon(_)) && g.rules.dmg == 200);
+    g.set_rules(4, rough);
+    g.set_rules(5, Rules::default());
+    assert_eq!(g.rules, rough);
+    run(&mut g, 70.0);
+    assert_eq!(g.rules, Rules::default());
+}
+
+/// 画面来得再少，对局也照真实时间结束。
+#[test]
+fn the_clock_keeps_real_time_however_rarely_it_is_called() {
+    let mut g = Game::new(1, 0, short(), (800.0, 450.0));
+    let (input, mut out) = (Input::default(), Vec::new());
+    g.start([1; 16], 1, 1, 1000);
+    for _ in 0..40 {
+        g.step(1.0, &input, &mut out);
+    }
+    assert!((g.now - 40.0).abs() < 0.1, "{}", g.now);
+    g.step(3600.0, &input, &mut out);
+    g.step(0.1, &input, &mut out);
+    assert!(!g.is_match_on());
+}
+
+/// 撞了人会回蓝，接着发射不能被当成作弊；自己说自己撞了自己，骗不到蓝。
+#[test]
+fn honest_shots_after_ramming_count_and_made_up_rams_do_not() {
+    let mut shots = [0, 0];
+    for seed in 1..=8 {
+        let rules = Rules {
+            ko: 2,
+            mp_regen: 3,
+            ..short()
+        };
+        let mut net = Net::new(2, seed, rules, 2, 0.0);
+        net.bots = vec![None, None];
+        for step in 0..60 * 60 {
+            // 两边都来回冲，蓝一够就点发射。
+            for i in 0..2 {
+                let (me, foe) = (&net.games[i].me, &net.games[1 - i].me);
+                let back = step % 90 < 35;
+                let to = if back {
+                    2.0 * me.x - foe.x
+                } else {
+                    foe.x + (foe.x - me.x).signum() * 170.0
+                };
+                let fire = match (step + i * 7) % 20 {
+                    0 if me.mp >= 20.0 => Fire::Press,
+                    3 => Fire::Release,
+                    _ => Fire::None,
+                };
+                net.inputs[i] = Input {
+                    cursor: (to, foe.y),
+                    fight: true,
+                    fire,
+                    ..Input::default()
+                };
+            }
+            net.step();
+        }
+        shots[0] += net.games.iter().map(Game::casts).sum::<u32>();
+        shots[1] += net.games.iter().map(|g| g.refused).sum::<u32>();
+    }
+    println!("发射 {} 次，没认 {} 次", shots[0], shots[1]);
+    assert!(shots[0] > 200 && shots[1] * 100 <= shots[0], "{shots:?}");
+
+    let mut g = Game::new(1, 0, Rules::default(), (800.0, 450.0));
+    let mut out = Vec::new();
+    g.state_from(2, foe(300.0));
+    g.step(DT, &Input::default(), &mut out);
+    for cast in 1..30 {
+        g.event_from(
+            2,
+            Event::Hit {
+                by: 2,
+                with: super::level::With::Ram,
+                cast: 0,
+                index: 0,
+                dmg: 1,
+                hp: 99,
+            },
+        );
+        g.event_from(
+            2,
+            Event::Shot {
+                cast,
+                shot: super::rules::Shot::Ring,
+                x: 300.0,
+                y: 450.0,
+                aim: 0.0,
+            },
+        );
+    }
+    assert_eq!(g.bullets.len(), 24);
 }

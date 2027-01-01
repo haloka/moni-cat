@@ -111,6 +111,15 @@ pub const TOP_LEVEL: u32 = 30;
 /// 一天最多拿多少经验。
 pub const DAY_XP: u32 = 400;
 
+/// 这一局实际涨多少：当天第一局多 30，一天封顶。`today` 是今天已经有的。
+pub fn gain(xp: u32, today: u32) -> u32 {
+    if xp == 0 {
+        return 0;
+    }
+    let first = if today == 0 { 30 } else { 0 };
+    (xp + first).min(DAY_XP.saturating_sub(today))
+}
+
 /// 从 `lv` 级升到下一级要多少经验。级别只换称号和外观，不加战斗力。
 pub const fn next_xp(lv: u32) -> u32 {
     60 + lv * 40
@@ -213,6 +222,13 @@ mod tests {
                 (num(&w["lv"]), num(&w["xp"]), num(&w["need"]))
             );
         }
+    }
+
+    #[test]
+    fn a_day_has_a_first_match_and_a_limit() {
+        assert_eq!(gain(200, 0), 230);
+        assert_eq!(gain(200, 230), 170);
+        assert_eq!((gain(200, 400), gain(0, 0), gain(900, 0)), (0, 0, 400));
     }
 
     #[test]

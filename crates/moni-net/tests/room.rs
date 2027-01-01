@@ -186,6 +186,7 @@ fn serve(mut s: std::net::TcpStream, room: &Mutex<Room>, sign: &DeviceIdentity) 
 }
 
 struct Pc {
+    keys: Arc<Keys>,
     session: Option<Session>,
     game: Game,
     bot: Option<Bot>,
@@ -213,9 +214,11 @@ impl Pc {
             token: got.token,
         };
         let rules = got.roster.rules;
-        let session = Session::open(hub, keys, ticket, 1, folder(name), true).expect("开得了");
+        let session =
+            Session::open(hub, Arc::clone(&keys), ticket, 1, folder(name), true).expect("开得了");
         let at = (200.0 * f64::from(got.no), 300.0);
         Self {
+            keys,
             session: Some(session),
             game: Game::new(got.no, 1, rules, at),
             bot: Some(Bot::new(got.no)),
@@ -235,9 +238,16 @@ impl Pc {
             match n {
                 News::State(no, s) => self.game.state_from(no, s),
                 News::Event(no, e) => self.game.event_from(no, e),
-                News::Slip(id, slip, _) => self.game.slip(id, slip),
+                News::Slip(id, slip, signed) => {
+                    let no = slip.no;
+                    if self.game.slip(id, slip) {
+                        session.keep(id, no, &signed);
+                    }
+                }
                 News::Linked(no) => {
+                    self.linked.retain(|n| *n != no);
                     self.linked.push(no);
+                    self.game.meet(no);
                     if let Some(e) = self.game.current() {
                         session.tell(no, e);
                     }
@@ -299,6 +309,38 @@ fn all_linked(pcs: &mut [Pc]) -> bool {
     pcs.iter().all(|p| p.linked.len() == n - 1)
 }
 
+/// 关掉程序，对方马上知道；重开以后回到正在打的那一局。
+#[test]
+fn quitting_is_noticed_and_coming_back_rejoins_the_match() {
+    let fake = Fake::start();
+    let mut pcs: Vec<Pc> = ["子", "丑"].iter().map(|n| Pc::join(&fake, n)).collect();
+    assert!(run(&mut pcs, 8.0, all_linked));
+    let Some(Out::Event(event)) = pcs[0].game.start([6; 16], 1_798_782_167, 3, 500) else {
+        panic!();
+    };
+    pcs[0].session.as_ref().unwrap().event(event);
+    assert!(run(&mut pcs, 3.0, |p| p
+        .iter()
+        .all(|p| p.game.is_match_on())));
+
+    let t = Instant::now();
+    let ticket = pcs[1].session.take().unwrap().ticket.clone();
+    assert!(run(&mut pcs[..1], 5.0, |p| p[0].linked.is_empty()));
+    let took = t.elapsed().as_secs_f64();
+    println!("关程序以后 {took:.2} 秒对方知道");
+    assert!(took < 1.5);
+
+    let dir = std::env::temp_dir().join(format!("moni-zoo-{}-丑", std::process::id()));
+    let keys = Arc::clone(&pcs[1].keys);
+    pcs[1].session = Some(Session::open(fake.hub(), keys, ticket, 1, dir, true).unwrap());
+    pcs[1].linked.clear();
+    pcs[1].game = Game::new(2, 1, pcs[0].game.rules, (500.0, 500.0));
+    assert!(
+        run(&mut pcs, 8.0, |p| p[1].game.is_match_on()),
+        "没回到那一局"
+    );
+}
+
 #[test]
 fn three_computers_play_a_whole_match_while_the_server_is_down() {
     let fake = Fake::start();
@@ -310,10 +352,7 @@ fn three_computers_play_a_whole_match_while_the_server_is_down() {
     assert!(run(&mut pcs, 8.0, all_linked), "连不上");
     println!("三台全部连上用了 {:.2} 秒", t.elapsed().as_secs_f64());
 
-    let start = pcs[0]
-        .game
-        .start([5; 16], 1_798_782_167, 3, 1, 500)
-        .unwrap();
+    let start = pcs[0].game.start([5; 16], 1_798_782_167, 3, 500).unwrap();
     let Out::Event(event) = start else { panic!() };
     pcs[0].session.as_ref().unwrap().event(event);
     assert!(run(&mut pcs, 3.0, |p| p
@@ -339,7 +378,9 @@ fn three_computers_play_a_whole_match_while_the_server_is_down() {
         .map(|n| std::env::temp_dir().join(format!("moni-zoo-{}-{n}", std::process::id())))
         .collect();
     for dir in &dirs {
-        let n = std::fs::read_dir(dir.join("pending")).unwrap().count();
+        let n = std::fs::read_dir(dir.join("room-room-1/pending"))
+            .unwrap()
+            .count();
         assert_eq!(n, 3, "{dir:?}");
     }
     fake.room.lock().unwrap().down = false;
@@ -353,7 +394,6 @@ fn three_computers_play_a_whole_match_while_the_server_is_down() {
     }
     let slips = fake.room.lock().unwrap().slips.clone();
     assert_eq!(slips.len(), 3);
-    assert!(slips.values().all(|n| *n == 1), "{slips:?}");
     drop(again);
     dirs.iter().for_each(|d| drop(std::fs::remove_dir_all(d)));
 }

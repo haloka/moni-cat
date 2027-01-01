@@ -47,6 +47,7 @@ pub enum Order {
     /// 只告诉一个人。
     To(No, Event),
     Slip(Signed),
+    Stop,
 }
 
 struct Link {
@@ -147,9 +148,9 @@ pub async fn run(
     loop {
         tokio::select! {
             order = orders.recv() => match order {
+                // 退出房间、关程序。
+                Some(Order::Stop) | None => break,
                 Some(order) => mesh.obey(order),
-                // 界面那边关了。
-                None => break,
             },
             got = server.accept() => match got {
                 Ok(Some(peer)) => mesh.greet_visitor(peer.conn, peer.canonical_fp_sha384),
@@ -162,9 +163,11 @@ pub async fn run(
     for link in mesh.links.values() {
         link.conn.close(0u32.into(), b"bye");
     }
+    // 留一点时间把告别发出去，对方马上就知道，不用等超时。
+    tokio::time::sleep(Duration::from_millis(120)).await;
     mesh.client.close();
-    let _ = timeout(Duration::from_millis(300), mesh.client.wait_idle()).await;
     server.close();
+    tokio::time::sleep(Duration::from_millis(60)).await;
     Ok(())
 }
 
@@ -189,6 +192,7 @@ impl Mesh {
                 let body = serde_json::to_vec(&s).unwrap_or_default();
                 self.broadcast(&frame(SLIP, &body));
             }
+            Order::Stop => {}
         }
     }
 
@@ -354,23 +358,19 @@ impl Mesh {
             c.close(0u32.into(), b"bye");
             let _ = inner.send(Inner::Down(no, id));
         });
-        let fresh = self
-            .links
-            .insert(
-                no,
-                Link {
-                    id,
-                    conn,
-                    out,
-                    heard,
-                    dialer,
-                },
-            )
-            .is_none();
+        self.links.insert(
+            no,
+            Link {
+                id,
+                conn,
+                out,
+                heard,
+                dialer,
+            },
+        );
         self.dials.insert(no, (None, 0));
-        if fresh {
-            let _ = self.news.send(News::Linked(no));
-        }
+        // 顶替旧连接也要说：对方可能刚重开程序，要告诉它现在这一局。
+        let _ = self.news.send(News::Linked(no));
     }
 }
 

@@ -103,24 +103,6 @@ fn room_layout(v: &RoomView, t: &Text) -> (Vec<Item>, i32) {
         out.push(Item::wrapped(at(MARGIN, y, INNER, 36), &v.note, 13, BAD));
         y += 40;
     }
-    for (name, level, reach) in v.others.iter().take(19) {
-        let (word, color) = match reach {
-            Some(Reach::Linked) => (z.linked, GOOD),
-            Some(Reach::Unreachable) => (z.unlinked, BAD),
-            Some(Reach::Offline) => (z.offline, QUIET),
-            None => ("…", QUIET),
-        };
-        let who = fill(
-            z.level,
-            &[("n", &level.to_string()), ("a", title(*level, t))],
-        );
-        out.push(Item::text(at(MARGIN, y, 150, 20), name, 13, MAIN));
-        out.push(Item::text(at(MARGIN + 150, y, 140, 20), who, 12, QUIET));
-        let state = Item::text(at(WIDTH - MARGIN - 90, y, 90, 20), word, 12, color);
-        out.push(state.aligned(Align::Right));
-        y += 22;
-    }
-    y += 8;
     if let Some(b) = &v.board {
         let level = fill(
             z.level,
@@ -186,7 +168,38 @@ fn room_layout(v: &RoomView, t: &Text) -> (Vec<Item>, i32) {
         let r = at(MARGIN + (half + 8) * i as i32, y, half, 30);
         out.push(Item::button(r, label, Look::Button, Do::ZooLeave(purge)));
     }
-    (out, y + 44)
+    y += 44;
+    members(&mut out, &mut y, v, t);
+    (out, y + 8)
+}
+
+/// 房间里的别人。人多时两个一行、不写级别，小屏幕也放得下。
+fn members(out: &mut Vec<Item>, y: &mut i32, v: &RoomView, t: &Text) {
+    let z = &t.zoo;
+    let others = &v.others[..v.others.len().min(19)];
+    let columns = if others.len() > 8 { 2 } else { 1 };
+    let wide = (INNER - 20 * (columns - 1)) / columns;
+    for (i, (name, level, reach)) in others.iter().enumerate() {
+        let (word, color) = match reach {
+            Some(Reach::Linked) => (z.linked, GOOD),
+            Some(Reach::Unreachable) => (z.unlinked, BAD),
+            Some(Reach::Offline) => (z.offline, QUIET),
+            None => ("…", QUIET),
+        };
+        let i = i as i32;
+        let (x, row) = (MARGIN + i % columns * (wide + 20), *y + i / columns * 22);
+        out.push(Item::text(at(x, row, 110, 20), name, 13, MAIN));
+        if columns == 1 {
+            let who = fill(
+                z.level,
+                &[("n", &level.to_string()), ("a", title(*level, t))],
+            );
+            out.push(Item::text(at(x + 150, row, 140, 20), who, 12, QUIET));
+        }
+        let state = Item::text(at(x + wide - 68, row, 68, 20), word, 12, color);
+        out.push(state.aligned(Align::Right));
+    }
+    *y += (others.len() as i32 + columns - 1) / columns * 22;
 }
 
 /// 榜上奖牌的名字，次序同 `Words::medals`。
@@ -462,7 +475,8 @@ mod tests {
             let t = lang.text();
             let (items, high) = room_layout(&v, t);
             apart(&items, high);
-            assert!(high <= 920, "{high}");
+            // 1080p 放大到 150% 的屏幕只有 720 高，按钮和成员都要看得到。
+            assert!(high <= 660, "{high}");
             let (items, fields, high) = join_layout("x", false, t);
             apart(&items, high);
             assert!(fields.name.bottom < high);

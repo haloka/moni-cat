@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use moni_core::zoo::No;
@@ -13,7 +14,7 @@ use moni_core::zoo::wire::{Event, Start, State};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::Keys;
-use crate::files::{BATCH, Files};
+use crate::files::Files;
 use crate::hub::{Board, Hub, Roster, Why};
 use crate::mesh::{self, Order};
 use crate::slip::{self, Signed};
@@ -60,6 +61,7 @@ pub struct Session {
     hub: Arc<Hub>,
     skin: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
+    mesh: Option<JoinHandle<()>>,
 }
 
 /// 名单没变时，一次最多等多久。
@@ -89,7 +91,7 @@ impl Session {
         let (orders, inbox) = tokio::sync::mpsc::unbounded_channel();
         let (say, news) = channel();
         let (mail, letters) = channel();
-        let files = Files::open(&dir);
+        let files = Files::open(&dir, &ticket.room);
         let skin = Arc::new(AtomicU8::new(skin));
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -99,7 +101,7 @@ impl Session {
             Arc::clone(&keys),
             say.clone(),
         );
-        spawn("zoo-mesh", move || {
+        let mesh = spawn("zoo-mesh", move || {
             let run = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -142,21 +144,17 @@ impl Session {
             hub,
             skin,
             stop,
+            mesh: Some(mesh),
         })
     }
 
-    /// 取走后台攒下的消息。别人的单子顺手存下来，谁都可以替大家交。
+    /// 取走后台攒下的消息。
     pub fn news(&self) -> Vec<News> {
-        let all: Vec<News> = self.news.try_iter().take(2_000).collect();
-        for n in &all {
-            if let News::Slip(id, slip, signed) = n {
-                self.store(*id, slip.no, signed);
-            }
-        }
-        all
+        self.news.try_iter().take(2_000).collect()
     }
 
-    fn store(&self, id: [u8; 16], no: No, signed: &Signed) {
+    /// 别人这一局的单子也存下来，谁都可以替大家交。只存正在打的这一局的。
+    pub fn keep(&self, id: [u8; 16], no: No, signed: &Signed) {
         if let Err(err) = self.files.keep(&slip::uuid(id), no, signed) {
             eprintln!("战绩存不下来: {err}");
         }
@@ -178,7 +176,7 @@ impl Session {
     /// 一局打完，给自己的单子签名，发给大家，也存下来。
     pub fn slip(&self, start: &Start, slip: &Slip) {
         let signed = slip::sign(&self.keys, &self.ticket.room, start, slip);
-        self.store(start.id, slip.no, &signed);
+        self.keep(start.id, slip.no, &signed);
         let _ = self.orders.send(Order::Slip(signed));
     }
 
@@ -191,11 +189,15 @@ impl Session {
         let _ = self.mail.send(Mail::Board);
     }
 
-    /// 退出房间。告诉服务器一声，连不上也照样退出。
+    /// 退出房间。先把没交的战绩交掉，再告诉服务器一声；连不上也照样退出。
     pub fn leave(self, purge: bool) {
         let (hub, token) = (Arc::clone(&self.hub), self.ticket.token.clone());
+        let files = self.files.clone();
         self.stop.store(true, Relaxed);
         let _ = spawn("zoo-leave", move || {
+            if !purge {
+                while hand_in(&hub, &token, &files) {}
+            }
             for _ in 0..3 {
                 if hub.leave(&token, purge) != Err(Why::Network) {
                     return;
@@ -207,16 +209,24 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// 和大家断开。等告别发完，最多半秒。
     fn drop(&mut self) {
         self.stop.store(true, Relaxed);
+        let _ = self.orders.send(Order::Stop);
+        let Some(mesh) = self.mesh.take() else {
+            return;
+        };
+        let start = Instant::now();
+        while !mesh.is_finished() && start.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> {
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(run)
-        .map(drop)
         .map_err(|e| format!("开不了后台线程: {e}"))
 }
 
@@ -301,7 +311,8 @@ impl Post {
                 }
                 // 没交成的过一会儿再交。
                 Ok(Mail::Slips) | Err(RecvTimeoutError::Timeout) => {
-                    while !self.stop.load(Relaxed) && self.hand_in() {}
+                    while !self.stop.load(Relaxed) && hand_in(&self.hub, &self.token, &self.files) {
+                    }
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -310,33 +321,44 @@ impl Post {
             }
         }
     }
+}
 
-    /// 交一批，返回要不要接着交下一批。
-    fn hand_in(&self) -> bool {
-        let batch = self.files.batch();
-        if batch.is_empty() {
-            return false;
-        }
-        let slips: Vec<Signed> = batch.iter().map(|(_, s)| s.clone()).collect();
-        match self.hub.slips(&self.token, &slips) {
-            Ok(refused) => {
-                let later = |i: usize| refused.contains(&(i, true));
-                let gone = refused.iter().filter(|(_, later)| !later).count();
-                if gone > 0 {
-                    eprintln!("有 {gone} 张战绩服务器不收");
+/// 交一批，返回要不要接着交下一批。
+fn hand_in(hub: &Hub, token: &str, files: &Files) -> bool {
+    let batch = files.batch();
+    if batch.is_empty() {
+        return false;
+    }
+    let slips: Vec<Signed> = batch.iter().map(|(_, s)| s.clone()).collect();
+    let refused = match hub.slips(token, &slips) {
+        Ok(refused) => refused,
+        // 整批看不懂：一张一张交，坏的那张丢掉，别让它堵着后面的。
+        Err(Why::Strange) if batch.len() > 1 => {
+            let mut refused = Vec::new();
+            for (i, slip) in slips.iter().enumerate() {
+                match hub.slips(token, std::slice::from_ref(slip)) {
+                    Ok(r) => refused.extend(r.iter().map(|(_, later)| (i, *later))),
+                    Err(Why::Strange) => refused.push((i, false)),
+                    Err(_) => return false,
                 }
-                let mut done = 0;
-                for (i, (path, _)) in batch.iter().enumerate() {
-                    if !later(i) {
-                        self.files.done(path);
-                        done += 1;
-                    }
-                }
-                done > 0 && batch.len() == BATCH
             }
-            Err(_) => false,
+            refused
+        }
+        Err(Why::Strange) => vec![(0, false)],
+        Err(_) => return false,
+    };
+    let gone = refused.iter().filter(|(_, later)| !later).count();
+    if gone > 0 {
+        eprintln!("有 {gone} 张战绩服务器不收");
+    }
+    let mut done = 0;
+    for (i, (path, _)) in batch.iter().enumerate() {
+        if !refused.contains(&(i, true)) {
+            files.done(path);
+            done += 1;
         }
     }
+    done > 0
 }
 
 /// 这台电脑在公司里、家里的地址。

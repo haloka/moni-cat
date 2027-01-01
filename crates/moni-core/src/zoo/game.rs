@@ -24,6 +24,11 @@ const LOST_SEC: f64 = 3.0;
 /// 收到的位置和现在画的位置差得不多时，用这么久滑过去。
 const SMOOTH_SEC: f64 = 0.05;
 const JUMP: f64 = 260.0;
+/// 还剩不到这么多就不进别人那一局了。
+const LEAST_LEFT_MS: i32 = 10_000;
+/// 进行中的局，只在刚连上时告诉对方；平时说有一局早就开始了，不理。
+const JUST_MET_SEC: f64 = 10.0;
+const MOST_RECENT: usize = 64;
 /// 开局倒数。
 pub const COUNTDOWN_MS: i32 = 10_000;
 /// 打完等别人的单子，结算留在屏幕上多久。
@@ -38,7 +43,7 @@ pub struct Input {
     pub cursor: (f64, f64),
     /// 应战。
     pub fight: bool,
-    /// 在全屏看视频、锁屏、打字：不动，也打不到。
+    /// 在全屏看视频、锁屏、开着菜单：不动，也打不到。打字不算，别人会看出来。
     pub away: bool,
     pub fire: Fire,
     /// 和平时自己的猫照平时的样子走，在哪、什么画面。
@@ -196,6 +201,14 @@ pub struct Game {
     /// 戴皇冠的人，没有就是 0。
     pub crown: No,
     start: Option<Start>,
+    /// 打过的局。
+    recent: Vec<[u8; 16]>,
+    /// 名单上写过的规则，新的在后面。
+    signed: Vec<(u32, Rules)>,
+    /// 什么时候和谁连上的。
+    met: BTreeMap<No, f64>,
+    /// 谁上次撞谁是什么时候，同一对隔太近的不算。
+    rammed: BTreeMap<(No, No), f64>,
     /// 这一局应战过，要交单子。
     joined: bool,
     slip: Slip,
@@ -212,6 +225,8 @@ pub struct Game {
     changed: f64,
     sent: f64,
     left_over: f64,
+    /// 有几次发射没有认。
+    pub refused: u32,
     pub seen: Vec<Seen>,
 }
 
@@ -254,6 +269,10 @@ impl Game {
             phase: Phase::Free,
             crown: 0,
             start: None,
+            recent: Vec::new(),
+            signed: Vec::new(),
+            met: BTreeMap::new(),
+            rammed: BTreeMap::new(),
             joined: false,
             slip: Slip::default(),
             slips: Vec::new(),
@@ -267,17 +286,36 @@ impl Game {
             changed: -9.0,
             sent: -9.0,
             left_over: 0.0,
+            refused: 0,
             seen: Vec::new(),
         }
     }
 
-    /// 房间参数换了：这一局照旧，下一局再用新的。
-    pub fn set_rules(&mut self, rules: Rules) {
+    /// 名单上的房间参数。换了也先打完这一局，下一局再用新的。
+    pub fn set_rules(&mut self, rev: u32, rules: Rules) {
+        if self.signed.last().is_none_or(|(old, _)| rev > *old) {
+            self.signed.push((rev, rules));
+            let over = self.signed.len().saturating_sub(8);
+            self.signed.drain(..over);
+        }
+        self.use_rules();
+    }
+
+    /// 不在对局时，照名单上最新的来。
+    fn use_rules(&mut self) {
+        let Some(&(_, rules)) = self.signed.last() else {
+            return;
+        };
         if matches!(self.phase, Phase::Free | Phase::Over(..)) && rules != self.rules {
             let share = self.me.hp / f64::from(self.rules.hp);
             self.rules = rules;
             self.me.hp = (f64::from(rules.hp) * share).round().max(1.0);
         }
+    }
+
+    /// 一共发射过几次。
+    pub fn casts(&self) -> u32 {
+        self.cast
     }
 
     pub fn is_match_on(&self) -> bool {
@@ -293,17 +331,12 @@ impl Game {
     }
 
     /// 开一局。已经在打或者在倒数就不开。
-    pub fn start(
-        &mut self,
-        id: [u8; 16],
-        unix: u64,
-        seed: u32,
-        rev: u32,
-        in_ms: i32,
-    ) -> Option<Out> {
+    pub fn start(&mut self, id: [u8; 16], unix: u64, seed: u32, in_ms: i32) -> Option<Out> {
         if !matches!(self.phase, Phase::Free | Phase::Over(..)) {
             return None;
         }
+        self.use_rules();
+        let rev = self.signed.last().map_or(1, |(rev, _)| *rev);
         let start = Start {
             id,
             from: in_ms,
@@ -330,6 +363,10 @@ impl Game {
     }
 
     fn take_start(&mut self, s: Start) {
+        // 打过的局不再打一遍：有人睡眠醒来，会以为那一局还在。
+        if self.recent.contains(&s.id) {
+            return;
+        }
         let better = match self.phase {
             Phase::Free | Phase::Over(..) => true,
             // 两个人同时点了开局：都用编号小的那一局。
@@ -349,8 +386,26 @@ impl Game {
         }
     }
 
+    /// 别人说开局，信不信：规则要和名单上的一样，不能是快打完的，也不能平白说早就开始了。
+    fn is_fair_start(&mut self, no: No, s: &Start) -> bool {
+        let known = self.signed.iter().find(|(rev, _)| *rev == s.rev);
+        let same = known.is_none_or(|(_, rules)| *rules == s.rules);
+        let newest = self.signed.last().is_none_or(|(rev, _)| s.rev >= *rev);
+        let left = i32::from(s.rules.secs as i16) * 1000 + s.from;
+        let met = self
+            .met
+            .get(&no)
+            .is_none_or(|at| self.now - at < JUST_MET_SEC);
+        same && (newest || known.is_some()) && left >= LEAST_LEFT_MS && (s.from > 0 || met)
+    }
+
     fn begin(&mut self, begin: f64) {
         self.phase = Phase::Running(begin + f64::from(self.rules.secs));
+        if let Some(s) = &self.start {
+            self.recent.push(s.id);
+            let over = self.recent.len().saturating_sub(MOST_RECENT);
+            self.recent.drain(..over);
+        }
         self.joined = self.me.fight;
         self.slip = Slip {
             no: self.me.no,
@@ -397,13 +452,15 @@ impl Game {
         }
     }
 
-    /// 收到别人的单子，签名已经验过。
-    pub fn slip(&mut self, id: [u8; 16], slip: Slip) {
+    /// 收到别人的单子，签名已经验过。返回是不是这一局要的：不是的不用存。
+    pub fn slip(&mut self, id: [u8; 16], slip: Slip) -> bool {
         let ours = self.start.is_some_and(|s| s.id == id);
         let open = matches!(self.phase, Phase::Running(_) | Phase::Settling(_));
-        if ours && open && self.slips.iter().all(|s| s.no != slip.no) {
+        let wanted = ours && open && self.slips.iter().all(|s| s.no != slip.no);
+        if wanted {
             self.slips.push(slip);
         }
+        wanted
     }
 
     fn settle(&mut self, out: &mut Vec<Out>) {
@@ -414,6 +471,10 @@ impl Game {
         let scores = results(&self.slips, self.crown);
         self.refresh();
         self.phase = Phase::Over(self.now + SHOW_SEC, scores);
+        for p in self.peers.values_mut() {
+            p.budget = MAX_MP;
+        }
+        self.use_rules();
         out.push(Out::Done(start, std::mem::take(&mut self.slips)));
     }
 
@@ -431,7 +492,10 @@ impl Game {
 
     pub fn step(&mut self, dt: f64, input: &Input, out: &mut Vec<Out>) {
         self.fire(input, out);
-        self.left_over += dt.clamp(0.0, 0.25);
+        // 全屏、锁屏时来得少，睡眠以后隔很久：动作最多补 0.25 秒，时钟照真实时间走。
+        let dt = dt.max(0.0);
+        self.now += (dt - 0.25).max(0.0);
+        self.left_over += dt.min(0.25);
         while self.left_over >= STEP {
             self.left_over -= STEP;
             self.tick(input, out);
@@ -870,6 +934,11 @@ impl Game {
         let at = (m.x, m.y);
         let hp = m.hp.round() as u16;
         self.seen.push(Seen::Hit { who: 0, at, n: dmg });
+        if with == With::Ram
+            && let Some(p) = self.peers.get_mut(&by)
+        {
+            p.budget = (p.budget + RAM_MP).min(MAX_MP);
+        }
         if self.is_match_on() {
             let row = match self.slip.hurt.iter_mut().find(|h| h.0 == by) {
                 Some(row) => row,
@@ -991,6 +1060,14 @@ impl Game {
         // 晚到的旧消息不要；差得太多说明对方重开了。
         let newer = s.seq.wrapping_sub(p.state.seq);
         if p.first || newer < u32::MAX - 300 {
+            // 晕倒回来、重新应战，它自己的蓝会补上，这边记的也要补。
+            let (old, new) = (p.state.flags, s.flags);
+            if old.has(Flags::OUT) && !new.has(Flags::OUT) {
+                p.budget = p.budget.max(BACK_MP);
+            }
+            if !old.has(Flags::FIGHT) && new.has(Flags::FIGHT) {
+                p.budget = MAX_MP;
+            }
             p.state = s;
             p.heard = now;
         }
@@ -1001,13 +1078,19 @@ impl Game {
             return;
         }
         if let Event::Start(s) = event {
-            self.take_start(s);
+            if self.is_fair_start(no, &s) {
+                self.take_start(s);
+            }
             return;
         }
         let Some(p) = self.peers.get_mut(&no) else {
             return;
         };
         let at = (p.x, p.y);
+        // 说自己打了自己，是想骗蓝。
+        if matches!(event, Event::Hit { by, .. } | Event::Down { by, .. } if by == no) {
+            return;
+        }
         match event {
             Event::Shot { shot, x, y, .. } => {
                 let near = (x - p.x).hypot(y - p.y) <= SHOT_SLACK;
@@ -1017,6 +1100,8 @@ impl Game {
                 if near && allowed && p.fights() && p.budget + 25.0 >= cost {
                     p.budget -= cost;
                     self.shoot(no, &event);
+                } else {
+                    self.refused += 1;
                 }
             }
             Event::Hit {
@@ -1036,10 +1121,16 @@ impl Game {
                 if with == With::Shot {
                     self.bullets
                         .retain(|b| (b.by, b.cast, b.index) != (by, cast, index));
-                } else if by == self.me.no {
-                    self.me.mp = (self.me.mp + RAM_MP).min(MAX_MP);
-                } else if let Some(q) = self.peers.get_mut(&by) {
-                    q.budget = (q.budget + RAM_MP).min(MAX_MP);
+                } else {
+                    let last = self.rammed.insert((by, no), self.now);
+                    let soon = last.is_some_and(|t| self.now - t < RAM_GAP_SEC * 0.8);
+                    if soon {
+                        // 同一对不会撞得这么勤。
+                    } else if by == self.me.no {
+                        self.me.mp = (self.me.mp + RAM_MP).min(MAX_MP);
+                    } else if let Some(q) = self.peers.get_mut(&by) {
+                        q.budget = (q.budget + RAM_MP).min(MAX_MP);
+                    }
                 }
             }
             Event::Down { by, .. } => {
@@ -1064,6 +1155,14 @@ impl Game {
                 self.seen.push(Seen::Eat { who: no, at });
             }
             Event::Start(_) => {}
+        }
+    }
+
+    /// 和谁连上了，包括断了又连上的：它可能重开过程序，从头数起。
+    pub fn meet(&mut self, no: No) {
+        self.met.insert(no, self.now);
+        if let Some(p) = self.peers.get_mut(&no) {
+            p.first = true;
         }
     }
 

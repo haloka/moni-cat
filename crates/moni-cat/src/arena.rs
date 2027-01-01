@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, LWA_ALPHA, RegisterClassW,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, LWA_ALPHA, RegisterClassW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetLayeredWindowAttributes,
     SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -242,6 +242,8 @@ pub struct Arena {
     drawn: Instant,
     board_drawn: Instant,
     stacked: Instant,
+    /// 上次排次序时，哪几个窗口显示着。
+    order: [bool; 3],
     board_fade: f32,
 }
 
@@ -270,6 +272,7 @@ impl Arena {
             drawn: past,
             board_drawn: past,
             stacked: past,
+            order: [false; 3],
             board_fade: 1.0,
         })
     }
@@ -396,14 +399,17 @@ impl Arena {
         self.veil_at = want;
     }
 
-    /// 从上往下：自己的猫、排行榜、画面、灰层。
+    /// 从上往下：自己的猫、排行榜、画面、灰层。猫自己不动，菜单和小窗口还在它上面。
     pub fn restack(&mut self, cat: HWND) {
-        if self.stacked.elapsed() < RESTACK {
+        // 刚显示出来的窗口会在最上面，马上排好。
+        let shown = [self.stage.shown, self.board.shown, self.veil_at.is_some()];
+        if self.stacked.elapsed() < RESTACK && shown == self.order {
             return;
         }
+        self.order = shown;
         self.stacked = Instant::now();
-        let mut above = HWND_TOPMOST;
-        for hwnd in [cat, self.board.hwnd, self.stage.hwnd, self.veil] {
+        let mut above = cat;
+        for hwnd in [self.board.hwnd, self.stage.hwnd, self.veil] {
             // SAFETY: 窗口都有效，只换次序。
             let _ = unsafe {
                 SetWindowPos(
@@ -492,6 +498,48 @@ mod tests {
         }
     }
 
+    /// 菜单在猫上面，猫在动物园的窗口上面，灰层在最下面；过一会儿重新排也一样。
+    #[test]
+    fn the_menu_stays_above_the_cat_and_the_zoo_below() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
+        // SAFETY: 只取自己的模块。
+        let module = HINSTANCE(unsafe { GetModuleHandleW(None) }.unwrap().0);
+        let far = RectI32::new(-9000, -9000, -8900, -8900);
+        let show = |g: &mut Glass| g.draw(far, 1.0, |_| {}).unwrap();
+        let mut cat = Glass::create(module, true).unwrap();
+        show(&mut cat);
+        let mut a = Arena::create(module, true).unwrap();
+        let mut menu = Glass::create(module, true).unwrap();
+        show(&mut menu);
+        let screen = Monitor {
+            bounds: far,
+            work: far,
+            dpi: 96,
+        };
+        a.show_veil(Some((screen, 1.0)));
+        a.stage(screen, 1.0, |_| {}).unwrap();
+        a.board(screen, (20, 20), (0, 0), 1.0, |_| {}).unwrap();
+        for _ in 0..2 {
+            a.restack(cat.hwnd);
+            let [stage, board, veil] = a.windows();
+            let want = [menu.hwnd, cat.hwnd, board, stage, veil];
+            let mut seen = Vec::new();
+            // SAFETY: 只从上往下数一遍窗口。
+            unsafe {
+                let mut next = GetTopWindow(None);
+                while let Ok(hwnd) = next {
+                    if want.contains(&hwnd) {
+                        seen.push(hwnd);
+                    }
+                    next = GetWindow(hwnd, GW_HWNDNEXT);
+                }
+            }
+            assert!(seen == want, "{seen:?} {want:?}");
+            a.stacked = Instant::now() - Duration::from_secs(5);
+        }
+    }
+
     /// 东西挪走以后，原来的地方要干干净净，不留影子。
     #[test]
     fn nothing_is_left_behind_when_things_move() {
@@ -572,7 +620,7 @@ mod tests {
                 cursor: (1100.0, 300.0),
                 ..Input::default()
             };
-            g.start([1; 16], 0, 5, 1, 0);
+            g.start([1; 16], 0, 5, 0);
             let foe = |skin, x, y, frame: Frame, hp, flags| State {
                 skin,
                 x,
@@ -662,7 +710,7 @@ mod tests {
                 letters: &mut ink,
             };
             show.draw(0.03, &mut g, view, &people, &mut f);
-            Show::card(&g, &people, Some(620), &mut f);
+            Show::card(&g, &people, Some((620, 90)), &mut f);
             save(&dir.join(format!("{file}.png")), w, h, &px);
             let (bw, bh) = Show::board_size(&g, dpi);
             let (mut px, mut touched) = (vec![255u8; (bw * bh * 4) as usize], Vec::new());
