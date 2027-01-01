@@ -216,7 +216,7 @@ pub fn explain(why: Why, t: &Text) -> &'static str {
         Why::Clock => z.clock,
         Why::Busy => z.busy,
         Why::Network => z.network,
-        Why::Strange => z.update,
+        Why::Refused | Why::Strange => z.update,
     }
 }
 
@@ -466,7 +466,7 @@ mod tests {
             let t = lang.text();
             let (items, high) = room_layout(&v, t);
             apart(&items, high);
-            // 1080p 放大到 150% 的屏幕只有 720 高，按钮和成员都要看得到。
+            // 1080p 放大到 150% 的屏幕只有 720 高，成员都要看得到。
             assert!(high <= 660, "{high}");
             let (items, fields, high) = join_layout("x", false, t);
             apart(&items, high);

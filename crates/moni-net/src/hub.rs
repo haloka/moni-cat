@@ -70,7 +70,9 @@ pub enum Why {
     Clock,
     Busy,
     Network,
-    /// 签名不对，或者看不懂：多半是版本太旧。
+    /// 服务端明说这个请求不对，再发一遍也一样。
+    Refused,
+    /// 签名不对，或者看不懂：版本太旧，也可能是代理、登录页插了一脚。
     Strange,
 }
 
@@ -91,6 +93,7 @@ fn why(status: u16, body: &[u8]) -> Why {
         "bad_name" => Why::BadName,
         "bad_clock" => Why::Clock,
         "rate_limited" => Why::Busy,
+        "bad_request" | "invalid" => Why::Refused,
         _ if status == 429 => Why::Busy,
         _ if status >= 500 => Why::Network,
         _ => Why::Strange,
@@ -417,7 +420,11 @@ impl Hub {
     /// 返回服务端不收的是第几张、是不是以后再交：房间今天的局数满了，明天还能交；别的再交也没用。
     pub fn slips(&self, token: &str, slips: &[Signed]) -> Result<Vec<(usize, bool)>, Why> {
         let got = self.call("slips", Some(token), &json!({"v": 1, "slips": slips}))?;
-        let bad = got["rejected"].as_array().cloned().unwrap_or_default();
+        // 没说收了几张的，不是我们的服务端在答。
+        let bad = match (got["stored"].as_u64(), got["rejected"].as_array()) {
+            (Some(_), Some(bad)) => bad.clone(),
+            _ => return Err(Why::Strange),
+        };
         Ok(bad
             .iter()
             .filter_map(|r| {
@@ -539,7 +546,10 @@ mod tests {
         assert_eq!(why(403, e("kicked").as_bytes()), Why::Kicked);
         assert_eq!(why(429, b"busy"), Why::Busy);
         assert_eq!(why(502, b"<html>"), Why::Network);
+        assert_eq!(why(400, e("bad_request").as_bytes()), Why::Refused);
+        // 代理、登录页的答复，不能当成服务端不收。
         assert_eq!(why(400, b""), Why::Strange);
+        assert_eq!(why(403, b"<html>"), Why::Strange);
     }
 
     #[test]

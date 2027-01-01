@@ -599,6 +599,8 @@ impl Zoo {
             }
         };
         session.ask_board();
+        // 进了新房间，上一间为什么出来就不用说了。
+        self.note = None;
         self.arena = Some(arena);
         let rules = roster.as_ref().map(|r| r.rules).unwrap_or_default();
         let mut room = Room {

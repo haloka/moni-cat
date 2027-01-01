@@ -330,19 +330,20 @@ fn hand_in(hub: &Hub, token: &str, files: &Files) -> bool {
     let slips: Vec<Signed> = batch.iter().map(|(_, s)| s.clone()).collect();
     let refused = match hub.slips(token, &slips) {
         Ok(refused) => refused,
-        // 整批看不懂：一张一张交，坏的那张丢掉，别让它堵着后面的。
-        Err(Why::Strange) if batch.len() > 1 => {
+        // 服务端说整批不对：一张一张交，坏的那张丢掉，别让它堵着后面的。
+        Err(Why::Refused) if batch.len() > 1 => {
             let mut refused = Vec::new();
             for (i, slip) in slips.iter().enumerate() {
                 match hub.slips(token, std::slice::from_ref(slip)) {
                     Ok(r) => refused.extend(r.iter().map(|(_, later)| (i, *later))),
-                    Err(Why::Strange) => refused.push((i, false)),
+                    Err(Why::Refused) => refused.push((i, false)),
                     Err(_) => return false,
                 }
             }
             refused
         }
-        Err(Why::Strange) => vec![(0, false)],
+        Err(Why::Refused) => vec![(0, false)],
+        // 断网、代理插了一脚：都留着，过一会儿再交。
         Err(_) => return false,
     };
     let gone = refused.iter().filter(|(_, later)| !later).count();
@@ -391,4 +392,61 @@ fn addresses(port: u16, local: bool) -> Vec<SocketAddr> {
     ips.into_iter()
         .map(|ip| SocketAddr::new(ip, port))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encode;
+    use crate::hub::{Http, HubKeys};
+
+    /// 不管问什么，都答同一句；坏的那张单子除外。
+    struct Says(u16, &'static str);
+
+    impl Http for Says {
+        fn post(&self, _: &str, _: Option<&str>, body: &str) -> Option<(u16, Vec<u8>)> {
+            let bad = r#"{"error":{"code":"bad_request","message":"x"}}"#;
+            let (status, said) = if body.contains("broken") {
+                (400, bad)
+            } else {
+                (self.0, self.1)
+            };
+            Some((status, said.into()))
+        }
+    }
+
+    #[test]
+    fn only_the_server_itself_can_turn_records_down() {
+        let dir = std::env::temp_dir().join(format!("moni-zoo-hand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = Files::open(&dir, "r");
+        for (n, body) in [(1, "one"), (2, "broken"), (3, "three")] {
+            let (body, sig_b64) = (body.to_owned(), "x".to_owned());
+            files.keep("m", n, &Signed { body, sig_b64 }).unwrap();
+        }
+        let hand = |status, said| {
+            let key = encode(&Keys::new(None).unwrap().0.ed25519_public_key_array());
+            let keys = HubKeys::parse([format!("ck-t:{key}").as_str()]).unwrap();
+            let hub = Hub::new(Box::new(Says(status, said)), "http://x", keys);
+            hand_in(&hub, "t", &files);
+            files.batch().len()
+        };
+        // 公司的代理、酒店的登录页、半截的答复：一张也不能丢。
+        std::fs::remove_file(&files.batch()[1].0).unwrap();
+        assert_eq!(hand(200, "<html>sign in</html>"), 2);
+        assert_eq!(hand(403, "<html>blocked</html>"), 2);
+        assert_eq!(hand(200, "{}"), 2);
+        assert_eq!(hand(502, ""), 2);
+        // 今天满了，留到明天。
+        let full = r#"{"stored":1,"known":0,"rejected":[{"i":1,"why":"too_many"}]}"#;
+        assert_eq!(hand(200, full), 1);
+        // 坏的那张扔掉，别的照交。
+        let broken = Signed {
+            body: "broken".into(),
+            sig_b64: "x".into(),
+        };
+        files.keep("m", 2, &broken).unwrap();
+        assert_eq!(hand(200, r#"{"stored":1,"known":0,"rejected":[]}"#), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
