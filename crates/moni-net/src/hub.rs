@@ -410,9 +410,8 @@ impl Hub {
         Ok((roster.seq >= have).then_some(roster))
     }
 
-    pub fn leave(&self, token: &str, purge: bool) -> Result<(), Why> {
-        self.call("leave", Some(token), &json!({"v": 1, "purge": purge}))
-            .map(drop)
+    pub fn leave(&self, token: &str) -> Result<(), Why> {
+        self.call("leave", Some(token), &json!({"v": 1})).map(drop)
     }
 
     /// 返回服务端不收的是第几张、是不是以后再交：房间今天的局数满了，明天还能交；别的再交也没用。

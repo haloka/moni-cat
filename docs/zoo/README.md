@@ -35,7 +35,14 @@
 
 ## 一个人怎么试
 
-在一台电脑上开几份，都连本机的 imehub（怎么起见 buildplay 仓库的 `docs/zoo-protocol.md`）。下面这些开关平时用不到：
+buildplay 仓库放在旁边，装好 Go、Rust 和 PostgreSQL（带 pgvector），在 PowerShell 里：
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File docs\zoo\try.ps1          # 起临时的数据库、服务端、一只猫和三只陪练
+pwsh -ExecutionPolicy Bypass -File docs\zoo\try.ps1 -Stop    # 全部停掉、清掉
+```
+
+也可以自己在一台电脑上开几份，都连本机的 imehub。下面这些开关平时用不到：
 
 | 开关 | 作用 |
 |---|---|
@@ -55,6 +62,7 @@
 
 ## 不做的
 
+- 界面上没有「退出房间」，也不能删自己的战绩（2027-01-01 定的，先不做）。要离开，由开房间的人移出，或者关掉房间。
 - 不装键盘钩子，不读按了哪个键。只有按住发射键时，看一眼有没有别的键也按着：有就当作快捷键，不发射。
 - 不告诉别人你在打字。打字时猫停着，别人看到的和你没动鼠标一样。
 - 投屏和截图里默认看不到动物园。

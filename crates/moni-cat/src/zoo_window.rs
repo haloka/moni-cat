@@ -160,15 +160,6 @@ fn room_layout(v: &RoomView, t: &Text) -> (Vec<Item>, i32) {
         }
     }
     y += 10;
-    let half = (INNER - 8) / 2;
-    for (i, (label, purge)) in [(z.leave_keep, false), (z.leave_purge, true)]
-        .into_iter()
-        .enumerate()
-    {
-        let r = at(MARGIN + (half + 8) * i as i32, y, half, 30);
-        out.push(Item::button(r, label, Look::Button, Do::ZooLeave(purge)));
-    }
-    y += 44;
     members(&mut out, &mut y, v, t);
     (out, y + 8)
 }

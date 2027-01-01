@@ -501,7 +501,6 @@ impl Zoo {
                     self.join(&code, &name);
                 }
             }
-            Do::ZooLeave(purge) => self.leave(purge),
             _ => {}
         }
     }
@@ -622,16 +621,6 @@ impl Zoo {
             room.take_roster(Arc::new(r));
         }
         self.room = Some(room);
-    }
-
-    fn leave(&mut self, purge: bool) {
-        if let Some(room) = self.room.take() {
-            room.session.leave(purge);
-        }
-        self.gone();
-        if let Some(w) = &self.window {
-            w.close();
-        }
     }
 
     /// 不在房间里了：钥匙留着，下次进来还是同一只宠物。

@@ -86,7 +86,7 @@ fn main() -> Result<(), String> {
         }
     }
     for (session, .., dir) in pets {
-        session.leave(false);
+        session.leave();
         let _ = std::fs::remove_dir_all(dir);
     }
     std::thread::sleep(Duration::from_secs(1));

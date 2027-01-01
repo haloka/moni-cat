@@ -190,16 +190,14 @@ impl Session {
     }
 
     /// 退出房间。先把没交的战绩交掉，再告诉服务器一声；连不上也照样退出。
-    pub fn leave(self, purge: bool) {
+    pub fn leave(self) {
         let (hub, token) = (Arc::clone(&self.hub), self.ticket.token.clone());
         let files = self.files.clone();
         self.stop.store(true, Relaxed);
         let _ = spawn("zoo-leave", move || {
-            if !purge {
-                while hand_in(&hub, &token, &files) {}
-            }
+            while hand_in(&hub, &token, &files) {}
             for _ in 0..3 {
-                if hub.leave(&token, purge) != Err(Why::Network) {
+                if hub.leave(&token) != Err(Why::Network) {
                     return;
                 }
                 std::thread::sleep(Duration::from_secs(5));

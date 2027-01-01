@@ -507,7 +507,7 @@ impl App {
                     browse(ai.settings.provider.key_page());
                 }
             }
-            Do::ZooJoin | Do::ZooLeave(_) => {}
+            Do::ZooJoin => {}
             Do::Test => desk.test_key(),
             Do::Forget => desk.forget_key(),
         }
