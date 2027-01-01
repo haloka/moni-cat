@@ -34,12 +34,35 @@ pub enum Action {
     Pace(Pace),
     /// 多久复习一个单词本里的。
     Review(Pace),
+    /// 动物园那几项。
+    Zoo(Act),
     Show,
     /// 演一个才艺，每次换下一个。
     Trick,
     Scoot,
     Reset,
     Exit,
+}
+
+/// 动物园的几项，和 Windows 版一样。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Act {
+    Join,
+    Fight(bool),
+    Start,
+    Records,
+    RightKey(bool),
+    Board(bool),
+    Veil(u8),
+}
+
+/// 在房间里时，动物园的几项现在怎么选的。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ZooState {
+    pub fight: bool,
+    pub board: bool,
+    pub veil: u8,
+    pub right_key: bool,
 }
 
 /// 菜单里能调的几项。
@@ -55,6 +78,8 @@ pub struct Options {
     pub deck: Deck,
     pub pace: Pace,
     pub review: Pace,
+    /// 不在房间里时为空。
+    pub zoo: Option<ZooState>,
 }
 
 impl Default for Options {
@@ -70,6 +95,7 @@ impl Default for Options {
             deck: Deck::default(),
             pace: Pace::default(),
             review: Pace::default(),
+            zoo: None,
         }
     }
 }
@@ -88,6 +114,13 @@ impl Options {
             Action::Deck(deck) => self.deck == deck,
             Action::Pace(pace) => self.pace == pace,
             Action::Review(pace) => self.review == pace,
+            Action::Zoo(act) => self.zoo.is_some_and(|z| match act {
+                Act::Fight(on) => z.fight == on,
+                Act::RightKey(on) => z.right_key == on,
+                Act::Board(on) => z.board == on,
+                Act::Veil(level) => z.veil == level,
+                Act::Join | Act::Start | Act::Records => false,
+            }),
             Action::Draw
             | Action::Book
             | Action::AiSettings
@@ -111,7 +144,8 @@ pub enum Entry {
     Separator,
 }
 
-pub fn entries(t: &Text) -> Vec<Entry> {
+/// `in_room` 是动物园有没有进房间。
+pub fn entries(t: &Text, in_room: bool) -> Vec<Entry> {
     let switch = |action: fn(bool) -> Action| vec![(t.on, action(true)), (t.off, action(false))];
     let mut all = vec![
         Entry::Header(t.follow_mode),
@@ -146,6 +180,8 @@ pub fn entries(t: &Text) -> Vec<Entry> {
         Entry::Separator,
     ];
     all.extend(learning(t));
+    all.push(Entry::Separator);
+    all.extend(zoo(t, in_room));
     all.extend([
         Entry::Separator,
         Entry::Item(t.update_check, Action::Update),
@@ -184,6 +220,45 @@ fn learning(t: &Text) -> [Entry; 7] {
         ),
         Entry::Item(t.ai_settings, Action::AiSettings),
         Entry::Item(t.better_voice, Action::Voices),
+    ]
+}
+
+/// 没进房间只有「加入房间」，进了才有别的。
+fn zoo(t: &Text, in_room: bool) -> Vec<Entry> {
+    let z = &t.zoo;
+    let item = |label, act| Entry::Item(label, Action::Zoo(act));
+    if !in_room {
+        return vec![Entry::Header(z.zoo), item(z.join, Act::Join)];
+    }
+    let group = |label, choices: Vec<(&'static str, Act)>| {
+        let choices = choices.into_iter().map(|(l, act)| (l, Action::Zoo(act)));
+        Entry::Group(label, choices.collect())
+    };
+    vec![
+        Entry::Header(z.zoo),
+        item(z.peace, Act::Fight(false)),
+        item(z.fight, Act::Fight(true)),
+        item(z.start, Act::Start),
+        item(z.records, Act::Records),
+        group(
+            z.fire_key,
+            vec![
+                (z.fire_mac[0], Act::RightKey(false)),
+                (z.fire_mac[1], Act::RightKey(true)),
+            ],
+        ),
+        group(
+            z.board,
+            vec![(t.on, Act::Board(true)), (t.off, Act::Board(false))],
+        ),
+        group(
+            z.veil,
+            vec![
+                (t.off, Act::Veil(0)),
+                (z.veils[0], Act::Veil(1)),
+                (z.veils[1], Act::Veil(2)),
+            ],
+        ),
     ]
 }
 
@@ -250,8 +325,11 @@ mod tests {
                 }
             }
             let mut ours = Vec::new();
-            for entry in entries(t) {
+            for entry in entries(t, false) {
                 match entry {
+                    // 动物园在 Windows 上另有一栏，下面单独核对。
+                    Entry::Header(s) if s == t.zoo.zoo => {}
+                    Entry::Item(_, Action::Zoo(_)) => {}
                     Entry::Header(s) | Entry::Item(s, _) => ours.push(s),
                     Entry::Group(s, items) => {
                         ours.push(s);
@@ -266,8 +344,16 @@ mod tests {
 
     #[test]
     fn each_choice_has_exactly_one_tick() {
-        let state = Options::default();
-        let entries = entries(Lang::En.text());
+        let state = Options {
+            zoo: Some(ZooState {
+                fight: false,
+                board: true,
+                veil: 1,
+                right_key: false,
+            }),
+            ..Options::default()
+        };
+        let entries = entries(Lang::En.text(), true);
         for entry in &entries {
             if let Entry::Group(name, items) = entry {
                 let on = items.iter().filter(|i| state.is_on(i.1)).count();
@@ -282,5 +368,29 @@ mod tests {
             })
             .collect();
         assert_eq!(follow, [true, false]);
+        let on = |act| state.is_on(Action::Zoo(act));
+        assert!(on(Act::Fight(false)) && !on(Act::Fight(true)) && !on(Act::Start));
+    }
+
+    #[test]
+    fn a_room_can_only_be_joined_from_outside() {
+        let acts = |in_room| {
+            let mut all = Vec::new();
+            for e in entries(Lang::Zh.text(), in_room) {
+                match e {
+                    Entry::Item(_, Action::Zoo(act)) => all.push(act),
+                    Entry::Group(_, items) => all.extend(items.iter().filter_map(|i| match i.1 {
+                        Action::Zoo(act) => Some(act),
+                        _ => None,
+                    })),
+                    _ => {}
+                }
+            }
+            all
+        };
+        assert_eq!(acts(false), [Act::Join]);
+        let inside = acts(true);
+        assert_eq!(inside.len(), 11);
+        assert!(!inside.contains(&Act::Join) && inside.contains(&Act::Fight(true)));
     }
 }

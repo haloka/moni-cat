@@ -11,6 +11,8 @@ rust-version = "1.89"
 moni-core.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+moni-net.workspace = true
+serde_json.workspace = true
 # 这些库默认打开整个系统框架，编译要多花几百 MB，所以只列用到的。
 block2 = "0.6.2"
 objc2 = "0.6.5"
@@ -36,6 +38,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSMenu",
     "NSMenuItem",
     "NSPanel",
+    "NSParagraphStyle",
+    "NSPasteboard",
     "NSPopUpButton",
     "NSResponder",
     "NSRunningApplication",
@@ -45,6 +49,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSStringDrawing",
     "NSText",
     "NSTextField",
     "NSTextInputClient",
@@ -71,9 +76,14 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
     "std",
     "bitflags",
     "objc2",
+    "CGBitmapContext",
     "CGColorSpace",
+    "CGContext",
     "CGDataProvider",
+    "CGEventSource",
+    "CGEventTypes",
     "CGImage",
+    "CGRemoteOperation",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -81,6 +91,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSArray",
     "NSData",
     "NSDate",
+    "NSDictionary",
     "NSEnumerator",
     "NSError",
     "NSGeometry",
@@ -93,6 +104,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSTimer",
     "NSRange",
     "NSURL",
+    "NSValue",
     "NSURLRequest",
     "NSURLResponse",
     "NSURLSession",
@@ -104,5 +116,6 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "CADisplayLink",
     "CALayer",
+    "objc2-core-graphics",
     "CATransaction",
 ] }

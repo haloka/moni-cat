@@ -32,6 +32,8 @@ pub struct Menu {
     /// 图标跟着它一起消失，所以要留着。
     status: Retained<NSStatusItem>,
     has_icon: bool,
+    /// 现在的项目是不是照在房间里的样子建的。
+    in_room: bool,
 }
 
 impl Menu {
@@ -46,9 +48,10 @@ impl Menu {
             items: Vec::new(),
             status,
             has_icon: false,
+            in_room: false,
         };
         menu.set_skin(mtm, skin);
-        menu.rebuild(mtm, delegate);
+        menu.rebuild(mtm, delegate, false);
         menu
     }
 
@@ -73,7 +76,8 @@ impl Menu {
     }
 
     /// 按当前语言重建菜单项，并刷新菜单栏提示。
-    pub fn rebuild(&mut self, mtm: MainThreadMarker, delegate: &Delegate) {
+    pub fn rebuild(&mut self, mtm: MainThreadMarker, delegate: &Delegate, in_room: bool) {
+        self.in_room = in_room;
         self.root.removeAllItems();
         self.items.clear();
 
@@ -90,7 +94,7 @@ impl Menu {
         };
 
         let t = text();
-        for entry in entries(t) {
+        for entry in entries(t, in_room) {
             match entry {
                 Entry::Header(label) => self.root.addItem(&NSMenuItem::sectionHeaderWithTitle(
                     &NSString::from_str(label),
@@ -116,6 +120,10 @@ impl Menu {
             }
             button.setToolTip(Some(&NSString::from_str(t.tip)));
         }
+    }
+
+    pub fn in_room(&self) -> bool {
+        self.in_room
     }
 
     pub fn root(&self) -> Retained<NSMenu> {

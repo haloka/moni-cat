@@ -43,10 +43,24 @@ enum Gesture {
 pub struct Input {
     pub cursor: (i32, i32),
     pub control: bool,
+    pub option: bool,
     pub left_down: bool,
     /// 按键和滚轮，不管点在哪里。
     pub touch: Touch,
     pub menu_open: bool,
+}
+
+/// 动物园里应战时，自己的猫照这个来。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Battle {
+    pub at: (f64, f64),
+    pub frame: Frame,
+    pub right: bool,
+    /// 身体画多大（点）。
+    pub size: f64,
+    pub opacity: f64,
+    /// 动作要来得快，不慢慢过渡。
+    pub snap: bool,
 }
 
 /// 这一帧猫的窗口该怎么摆。
@@ -73,6 +87,7 @@ pub struct Pet {
     gesture: Gesture,
     /// 最近一次跑动的方向（单位向量），急刹和绊倒时沿它滑。
     run_dir: (f64, f64),
+    battle: Option<Battle>,
     last_cursor: Option<(i32, i32)>,
     canvas: Canvas,
     drawn: Option<(Pose, f64)>,
@@ -103,6 +118,7 @@ impl Pet {
             monitors,
             gesture: Gesture::None,
             run_dir: (0.0, 0.0),
+            battle: None,
             last_cursor: None,
             canvas: Canvas::default(),
             drawn: None,
@@ -138,8 +154,14 @@ impl Pet {
         }
     }
 
-    /// 推进一帧。
+    /// 推进一帧。不在动物园里打的时候用。
     pub fn update(&mut self, dt: f64, input: &Input) {
+        self.think(dt, input, false);
+        self.pose(dt, input, None);
+    }
+
+    /// 平时该做什么、在哪里，返回动作。`fighting` 为真时位置归对局管。
+    pub fn think(&mut self, dt: f64, input: &Input, fighting: bool) -> Frame {
         let cursor = input.cursor;
         let before = self.follower.center;
         let was_held = self.is_held();
@@ -149,7 +171,7 @@ impl Pet {
             self.release();
         }
         let placed = self.follower.center;
-        if !self.is_held() {
+        if !self.is_held() && !fighting {
             self.follower.leave_zone(dt, &self.monitors);
         }
         self.follower.can_turn = !self.brain.keeps_facing();
@@ -157,7 +179,8 @@ impl Pet {
         let was = self.brain.act;
 
         let played = self.play.now;
-        self.play.update(dt, &input.touch, &self.scene(input, busy));
+        self.play
+            .update(dt, &input.touch, &self.scene(input, busy || fighting));
         if self.play.now == Move::None {
             match played {
                 Move::Pin | Move::Pet => self.brain.lick_lips(),
@@ -167,7 +190,9 @@ impl Pet {
         }
         let relief = self.vitals.update(dt, &self.reading);
         self.follower.boost = self.play.boost() * self.vitals.mood().speed();
-        if self.play.holds_cat() {
+        if fighting {
+            // 归对局管。
+        } else if self.play.holds_cat() {
             self.coast(dt);
         } else if self.options.follow && !busy && !self.brain.blocks_chase() {
             self.follower.step(dt, cursor, &self.monitors);
@@ -186,19 +211,37 @@ impl Pet {
             .update(dt, &self.senses(input, before, placed, relief));
         self.last_cursor = Some(cursor);
         self.trail.update(dt);
-        self.scoot(was, cursor);
+        if !fighting {
+            self.scoot(was, cursor);
+        }
+        self.play.frame().map_or(self.brain.frame(), |f| f.0)
+    }
 
-        let (frame, facing) = self.play.frame().unwrap_or((self.brain.frame(), None));
+    /// 摆好这一帧的姿势；`battle` 是对局要它怎么样。
+    pub fn pose(&mut self, dt: f64, input: &Input, battle: Option<Battle>) {
+        let cursor = input.cursor;
+        let (mut frame, facing) = self.play.frame().unwrap_or((self.brain.frame(), None));
+        let mut right = facing.unwrap_or(self.follower.face_right);
+        let mut snappy = self.play.is_snappy();
+        if let Some(b) = battle {
+            self.follower.place(b.at, &self.monitors);
+            self.follower.face_right = b.right;
+            (frame, right, snappy) = (b.frame, b.right, b.snap);
+        } else if self.battle.is_some() {
+            // 打完了，变回原来的大小，留在看得见的地方。
+            self.settle(self.follower.center);
+        }
+        self.battle = battle;
         let c = self.follower.center;
         self.stage.update(
             dt,
-            Shot::new(frame, facing.unwrap_or(self.follower.face_right)),
+            Shot::new(frame, right),
             // 光标相对眼睛的位置，眼睛比身体中心高一点。
             (
                 f64::from(cursor.0) - c.0,
                 f64::from(cursor.1) - c.1 + self.follower.size_dip * 0.07,
             ),
-            self.play.is_snappy(),
+            snappy,
         );
     }
 
@@ -206,17 +249,26 @@ impl Pet {
     pub fn paint(&mut self) -> Result<Picture, String> {
         let f = &self.follower;
         let density = density_at(&self.screens, f.center);
-        let pose = Pose::new(
-            self.options.skin,
-            (f.size_px() * density).round() as u32,
-            &self.stage,
-            self.brain.lift() + self.play.lift(),
-            self.brain.breath() + self.play.purr(),
-            self.play.stars(),
-        );
+        let skin = self.options.skin;
+        let pixels = |points: f64| (points * density).round() as u32;
+        // 应战时大家一样大，菜单里的大小只管平时。
+        let pose = match &self.battle {
+            Some(b) => Pose::new(skin, pixels(b.size), &self.stage, 0.0, 0.0, None),
+            None => Pose::new(
+                skin,
+                pixels(f.size_px()),
+                &self.stage,
+                self.lift(),
+                self.brain.breath() + self.play.purr(),
+                self.play.stars(),
+            ),
+        };
         let anchor = Canvas::body_center(pose.size_px);
         // 拍爪和扑的时候整只猫探过去一点，让爪子正好落在光标上。
-        let reach = self.play.offset;
+        let reach = match self.battle {
+            Some(_) => (0.0, 0.0),
+            None => self.play.offset,
+        };
         self.origin = (
             snap(f.center.0 + reach.0, density) - f64::from(anchor.0) / density,
             snap(f.center.1 + reach.1, density) - f64::from(anchor.1) / density,
@@ -237,6 +289,16 @@ impl Pet {
         })
     }
 
+    /// 离地多高。
+    pub fn lift(&self) -> f64 {
+        self.brain.lift() + self.play.lift()
+    }
+
+    /// 整只猫的不透明度。
+    pub fn opacity(&self) -> f64 {
+        self.battle.map_or(1.0, |b| b.opacity)
+    }
+
     /// 窗口没更新成功时叫它，下一帧整张重画。
     pub fn redraw(&mut self) {
         self.drawn = None;
@@ -244,7 +306,12 @@ impl Pet {
 
     /// 猫要不要接住鼠标；为假时点击落到下面的窗口。
     pub fn catches(&self, input: &Input) -> bool {
-        self.is_held() || (self.is_over(input.cursor) && (!self.options.follow || input.control))
+        // 应战时点得穿，只有按住 Control 才点得到它开菜单；加上 Option 就是发射。
+        let ready = match self.battle {
+            Some(_) => input.control && !input.option,
+            None => !self.options.follow || input.control,
+        };
+        self.is_held() || (ready && self.is_over(input.cursor))
     }
 
     /// 点是不是落在猫身上，透明的地方不算。
@@ -463,6 +530,8 @@ impl Pet {
             }
             // 单词卡由窗口那边处理。
             Action::Draw | Action::Book | Action::AiSettings | Action::Voices | Action::Update => {}
+            // 动物园也是。
+            Action::Zoo(_) => {}
             Action::Size(_) | Action::Speed(_) | Action::Exit => {}
         }
     }
@@ -718,6 +787,47 @@ mod tests {
         }
         assert!(widest > SCOOT_DIP * 0.9, "{widest}");
         assert!((p.follower.center.0 - from.0).abs() > 1.0);
+    }
+
+    /// 应战时位置、大小和动作都照对局来，打完变回原来的样子。
+    #[test]
+    fn a_battle_takes_over_the_cat_and_gives_it_back() {
+        let mut p = pet();
+        p.act(Action::Follow(false));
+        run(&mut p, 1.0, &at(300, 300));
+        let normal = p.paint().unwrap();
+        let small = p.canvas.side;
+        let b = Battle {
+            at: (900.0, 400.0),
+            frame: Frame::Hunt(1),
+            right: false,
+            size: 120.0,
+            opacity: 0.5,
+            snap: true,
+        };
+        let hand = at(900, 400);
+        for _ in 0..10 {
+            p.think(DT, &hand, true);
+            p.pose(DT, &hand, Some(b));
+            p.paint().unwrap();
+        }
+        assert_eq!((p.follower.center, p.opacity()), (b.at, 0.5));
+        assert!(p.canvas.side > small, "{} {small}", p.canvas.side);
+        let (control, option) = (true, true);
+        assert!(!p.catches(&hand), "点得穿");
+        assert!(p.catches(&Input { control, ..hand }));
+        assert!(
+            !p.catches(&Input {
+                control,
+                option,
+                ..hand
+            }),
+            "这是在发射"
+        );
+        run(&mut p, 0.2, &at(300, 300));
+        assert_eq!((p.follower.center, p.opacity()), (b.at, 1.0));
+        assert_eq!(p.canvas.side, small);
+        assert_eq!(normal.density, 2.0);
     }
 
     #[test]

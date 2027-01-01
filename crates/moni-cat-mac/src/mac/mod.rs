@@ -1,17 +1,20 @@
 //! 窗口、鼠标、菜单栏和主循环。
 //!
 //! 光标、Control 键和左键状态靠轮询；按键和滚轮用 `NSEvent` 的全局监听，只登记鼠标事件。
-//! 苹果只对键盘类事件要求辅助功能授权，这里不读键盘。
+//! 苹果只对键盘类事件要求辅助功能授权，这里不读键盘；动物园只问系统一共敲了几下，见 `zoo`。
 
 mod ai;
+mod arena;
 mod card;
 mod face;
 mod menu;
 mod notice;
 mod overlay;
+mod room;
 mod selftest;
 mod voice;
 mod words;
+mod zoo;
 
 use std::cell::{Cell, RefCell};
 use std::fs::{File, TryLockError};
@@ -22,7 +25,7 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSButton, NSEvent,
     NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType, NSMenu, NSMenuDelegate,
@@ -38,7 +41,7 @@ use objc2_quartz_core::CADisplayLink;
 use moni_core::ai::{
     Explained, LONGEST_QUESTION, MODELS, Provider, STYLES, Settings, Talk, Turn, Who, is_model_list,
 };
-use moni_core::brain::Reaction;
+use moni_core::brain::{Frame, Reaction};
 use moni_core::cards::{self, Card, Pace, Picked, Pile, Refused, Reminder, Speech, Study};
 use moni_core::follow::monitor_at;
 use moni_core::prefs::Prefs;
@@ -60,9 +63,11 @@ use self::overlay::Overlay;
 use self::selftest::SelfTest;
 use self::voice::{Said, Voice};
 use self::words::Words;
+pub use self::zoo::Options as ZooOptions;
+use self::zoo::{Around, Zoo, options};
 use crate::menu::Action;
 use crate::mouse::{Counts, Event, Wheel};
-use crate::pet::{Input, Pet};
+use crate::pet::{Battle, Input, Pet};
 use crate::screen::{AppKitRect, Flip, Screen};
 
 /// 看不见的时候放慢；也给刷新回调兜底，它停了画面还会以这个速度走。
@@ -121,14 +126,29 @@ define_class!(
         fn did_finish_launching(&self, _: &NSNotification) {
             let app = Box::leak(Box::new(RefCell::new(App::new(self.mtm(), self))));
             APP.set(Some(app));
+            with_app(|app| app.zoo.resume(app.pet.screens()));
             with_app(App::tick);
+        }
+
+        /// 退出、注销、关机都会来：和动物园里的人说一声再走。
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _: &NSNotification) {
+            with_app(|app| app.zoo.close());
         }
     }
 
     unsafe impl NSMenuDelegate for Delegate {
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, _: &NSMenu) {
-            with_app(|app| app.menu.refresh(&app.pet.options));
+            with_app(|app| {
+                app.pet.options.zoo = app.zoo.menu();
+                // 进了或出了房间，项目不一样。
+                if app.menu.in_room() != app.pet.options.zoo.is_some() {
+                    app.menu
+                        .rebuild(self.mtm(), self, app.pet.options.zoo.is_some());
+                }
+                app.menu.refresh(&app.pet.options);
+            });
         }
 
         #[unsafe(method(menuWillOpen:))]
@@ -167,7 +187,7 @@ define_class!(
                     with_app(|app| {
                         app.pet.act(Action::Lang(lang));
                         app.remember(Action::Lang(lang));
-                        app.menu.rebuild(self.mtm(), self);
+                        app.menu.rebuild(self.mtm(), self, app.zoo.menu().is_some());
                         app.menu.refresh(&app.pet.options);
                         app.redraw_card();
                     });
@@ -177,6 +197,12 @@ define_class!(
                         app.pet.act(Action::Skin(skin));
                         app.remember(Action::Skin(skin));
                         app.menu.set_skin(self.mtm(), skin);
+                    });
+                }
+                Some(Action::Zoo(act)) => {
+                    with_app(|app| {
+                        app.zoo.act(act);
+                        app.wake_in(Duration::ZERO);
                     });
                 }
                 Some(action) => {
@@ -297,6 +323,11 @@ define_class!(
             with_app(App::forget_key);
         }
 
+        #[unsafe(method(zooJoin:))]
+        fn zoo_join(&self, _: Option<&AnyObject>) {
+            with_app(|app| app.zoo.press_join());
+        }
+
         #[unsafe(method(updateLater:))]
         fn update_later(&self, _: Option<&AnyObject>) {
             with_app(|app| app.notice.close());
@@ -356,6 +387,7 @@ pub struct App {
     ai_window: AiWindow,
     updates: Updates,
     notice: NoticeWindow,
+    zoo: Zoo,
     line: Line,
     voice: Voice,
     auto: Auto,
@@ -439,6 +471,7 @@ impl App {
                 study.as_ref().map(|s| s.folder().join("update.txt")),
             ),
             notice: NoticeWindow::create(mtm, delegate),
+            zoo: Zoo::new(mtm, delegate.retain(), test.is_some()),
             line: Line::default(),
             voice: Voice::new(voices),
             auto: Auto::new(study.as_ref().map_or(1, Study::times)),
@@ -511,7 +544,9 @@ impl App {
         self.auto_play(dt, now);
         self.card.float_pick(input.left_down, &self.auto);
         self.pet.follower.avoid = self.card.zone(self.flip);
-        self.pet.update(dt, &input);
+        let frame = self.pet.think(dt, &input, self.zoo.is_fighting());
+        let battle = self.zoo_on(dt, &input, frame);
+        self.pet.pose(dt, &input, battle);
         self.present();
         self.cat.set_click_through(!self.pet.catches(&input));
 
@@ -524,12 +559,39 @@ impl App {
         });
 
         let wait = if self.cat.is_visible() {
-            self.pet.wait(input.cursor).filter(|_| !self.sliding)
+            let wait = self.pet.wait(input.cursor).filter(|_| !self.sliding);
+            match self.zoo.pace() {
+                Some(pace) => wait.and_then(|wait| Some(wait.min(pace?))),
+                None => wait,
+            }
+        } else if self.zoo.is_visible() {
+            // 猫正好被别的窗口整个挡住，屏幕刷新的回调会停。
+            Some(Duration::from_millis(16))
         } else {
             Some(SLOW)
         };
         self.link.setPaused(wait.is_some());
         self.wake_in(wait.unwrap_or(SLOW));
+    }
+
+    /// 动物园走一帧。看不见的时候（锁屏、熄屏）整个不显示，也打不到。
+    fn zoo_on(&mut self, dt: f64, input: &Input, frame: Frame) -> Option<Battle> {
+        let hidden = !self.cat.is_visible() && !self.zoo.is_visible();
+        let f = &self.pet.follower;
+        let t = &input.touch;
+        let around = Around {
+            dt,
+            cursor: input.cursor,
+            touched: t.left > 0 || t.right > 0 || t.wheel != 0.0,
+            away: hidden || self.pet.is_held() || input.menu_open,
+            hidden,
+            at: f.center,
+            frame,
+            left: !f.face_right,
+            lift: self.pet.lift(),
+            skin: self.pet.options.skin,
+        };
+        self.zoo.tick(&around, self.pet.screens(), self.flip)
     }
 
     /// 每帧叫一次：查有没有新版本，有就说一声。自检不连网。
@@ -541,7 +603,8 @@ impl App {
             || input.left_down
             || !self.cat.is_visible()
             || self.card.is_open()
-            || self.ai_window.is_open();
+            || self.ai_window.is_open()
+            || self.zoo.is_fighting();
         if let Some(notice) = self.updates.update(now, busy) {
             self.tell(notice);
         }
@@ -912,7 +975,9 @@ impl App {
         if self.reminder.resting(now) {
             self.voice.hush();
         }
-        let busy = input.menu_open || input.left_down || !self.cat.is_visible();
+        // 打着的时候也不跳出来。
+        let busy =
+            input.menu_open || input.left_down || !self.cat.is_visible() || self.zoo.is_fighting();
         if busy {
             return;
         }
@@ -1214,9 +1279,11 @@ impl App {
 
     fn read_input(&mut self) -> Input {
         let left_down = NSEvent::pressedMouseButtons() & 1 != 0;
+        let flags = NSEvent::modifierFlags_class();
         Input {
             cursor: self.cursor(),
-            control: NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control),
+            control: flags.contains(NSEventModifierFlags::Control),
+            option: flags.contains(NSEventModifierFlags::Option),
             left_down,
             touch: self.counts.take(left_down),
             menu_open: self.menu_open,
@@ -1250,7 +1317,10 @@ impl App {
                     }
                 };
                 match done {
-                    Ok(()) => self.cat.show(None),
+                    Ok(()) => {
+                        self.cat.set_opacity(self.pet.opacity());
+                        self.cat.show(None);
+                    }
                     Err(err) => {
                         self.pet.redraw();
                         eprintln!("{}: {err}", text().window_failed);
@@ -1294,6 +1364,10 @@ fn on_panel_event(event: &NSEvent) -> bool {
         | NSEventType::RightMouseDown
         | NSEventType::ScrollWheel
             if testing => {}
+        // 应战时不能拎着自己的猫躲；按住 Control 点它照 Mac 的习惯开菜单。
+        NSEventType::LeftMouseDown if with_app(|app| app.zoo.is_fighting()).unwrap_or_default() => {
+            open_menu();
+        }
         NSEventType::LeftMouseDown => {
             with_app(|app| {
                 app.touch(Event::LeftDown);
@@ -1306,12 +1380,7 @@ fn on_panel_event(event: &NSEvent) -> bool {
                 app.wake_in(Duration::ZERO);
             });
         }
-        NSEventType::RightMouseDown => {
-            let root = with_app(|app| app.menu.root());
-            if let Some(root) = root {
-                menu::pop_up(&root);
-            }
-        }
+        NSEventType::RightMouseDown => open_menu(),
         NSEventType::ScrollWheel => {
             with_app(|app| app.touch(Event::Wheel(wheel(event))));
         }
@@ -1321,6 +1390,14 @@ fn on_panel_event(event: &NSEvent) -> bool {
         _ => return false,
     }
     true
+}
+
+fn open_menu() {
+    // 菜单关上才返回，所以先放开程序状态。
+    let root = with_app(|app| app.menu.root());
+    if let Some(root) = root {
+        menu::pop_up(&root);
+    }
 }
 
 fn wheel(event: &NSEvent) -> Wheel {
@@ -1442,9 +1519,14 @@ impl Ai {
     }
 }
 
-/// 用户的单词本和设置放在哪里。
+/// 用户的单词本和设置放在哪里。多开时各放各的。
 fn folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/MoniCat"))
+    let name = match &options().profile {
+        Some(p) => format!("MoniCat-{p}"),
+        None => "MoniCat".to_owned(),
+    };
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(home.join("Library/Application Support").join(name))
 }
 
 /// 上次在菜单里选的。
@@ -1477,7 +1559,11 @@ fn seed() -> u32 {
 
 /// 锁住临时目录里的一个空文件；已经有一只在跑时返回 `None`。
 fn single_instance() -> Result<Option<File>, String> {
-    let path = std::env::temp_dir().join(LOCK_NAME);
+    let name = match &options().profile {
+        Some(p) => format!("{p}.{LOCK_NAME}"),
+        None => LOCK_NAME.to_owned(),
+    };
+    let path = std::env::temp_dir().join(name);
     let file = File::create(&path).map_err(|e| format!("打不开 {}: {e}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),

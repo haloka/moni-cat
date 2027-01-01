@@ -5,7 +5,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSStatusWindowLevel, NSView,
     NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowOcclusionState,
-    NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -115,6 +115,31 @@ impl Overlay {
 
     pub fn panel(&self) -> &NSPanel {
         &self.panel
+    }
+
+    pub fn layer(&self) -> &CALayer {
+        &self.layer
+    }
+
+    /// 放到猫下面几层，仍在一般窗口上面。层不同，系统就一直照这个次序排。
+    pub fn lower(&self, levels: isize) {
+        self.panel.setLevel(NSStatusWindowLevel - levels);
+    }
+
+    /// 请系统别把它投屏、截图。新版 macOS 的有些截屏方式不理会这个。
+    pub fn keep_private(&self) {
+        self.panel.setSharingType(NSWindowSharingType::None);
+    }
+
+    /// 摆在这里、这么大，里面的图由别处画。
+    pub fn place(&mut self, flip: Flip, origin: (f64, f64), size: (f64, f64)) {
+        let r = flip.to_appkit(origin, size);
+        let size = CGSize::new(r.width, r.height);
+        self.panel
+            .setFrame_display(CGRect::new(CGPoint::new(r.x, r.y), size), false);
+        self.layer
+            .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
+        self.asked = Some((r.x, r.y));
     }
 
     pub fn number(&self) -> isize {

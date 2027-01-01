@@ -7,6 +7,7 @@ pub mod mouse;
 pub mod pet;
 pub mod screen;
 pub mod trail;
+pub mod trigger;
 
 #[cfg(target_os = "macos")]
 pub mod mac;

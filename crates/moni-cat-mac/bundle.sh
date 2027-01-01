@@ -18,14 +18,17 @@ cp "target/$target/release/moni-cat-mac" "$app/Contents/MacOS/"
 cat > "$app/Contents/Resources/zh.lproj/InfoPlist.strings" <<'STRINGS'
 "CFBundleDisplayName" = "墨霓";
 "CFBundleName" = "墨霓";
+"NSLocalNetworkUsageDescription" = "在动物园里和同事的动物见面、对战时，要直接连到他们的电脑。";
 STRINGS
 cat > "$app/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
 "CFBundleDisplayName" = "Moni";
 "CFBundleName" = "Moni";
+"NSLocalNetworkUsageDescription" = "The zoo connects directly to your colleagues' computers so your pets can meet and play.";
 STRINGS
 cat > "$app/Contents/Resources/ja.lproj/InfoPlist.strings" <<'STRINGS'
 "CFBundleDisplayName" = "モニ";
 "CFBundleName" = "モニ";
+"NSLocalNetworkUsageDescription" = "動物園で同僚の動物と会ったり対戦したりするために、相手のパソコンへ直接つなぎます。";
 STRINGS
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -47,6 +50,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>$MACOSX_DEPLOYMENT_TARGET</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>The zoo connects directly to your colleagues' computers so your pets can meet and play.</string>
 </dict>
 </plist>
 PLIST

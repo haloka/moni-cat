@@ -134,13 +134,19 @@ pub fn forget(provider: Provider) {
 
 /// 发出去并等到回复；连不上返回 `None`。不留缓存和 cookie。
 fn post(r: &Request) -> Option<(u16, String)> {
-    let url = NSURL::URLWithString(&NSString::from_str(&r.url))?;
+    let (status, body) = send(&r.url, &r.headers, &r.body)?;
+    Some((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+/// 照系统的代理和证书发一个 POST，内容是 JSON。要在后台线程叫。
+pub fn send(url: &str, headers: &[(&str, String)], body: &str) -> Option<(u16, Vec<u8>)> {
+    let url = NSURL::URLWithString(&NSString::from_str(url))?;
     let ask = NSMutableURLRequest::requestWithURL(&url);
     ask.setHTTPMethod(&NSString::from_str("POST"));
     ask.setTimeoutInterval(TIMEOUT.as_secs_f64());
-    ask.setHTTPBody(Some(&NSData::with_bytes(r.body.as_bytes())));
+    ask.setHTTPBody(Some(&NSData::with_bytes(body.as_bytes())));
     let json = ("Content-Type", "application/json".to_owned());
-    for (name, value) in r.headers.iter().chain([&json]) {
+    for (name, value) in headers.iter().chain([&json]) {
         ask.setValue_forHTTPHeaderField(
             Some(&NSString::from_str(value)),
             &NSString::from_str(name),
@@ -155,8 +161,7 @@ fn post(r: &Request) -> Option<(u16, String)> {
                     .zip(NonNull::new(data))
                     .and_then(|(r, d)| {
                         let status = r.as_ref().downcast_ref::<NSHTTPURLResponse>()?.statusCode();
-                        let body = String::from_utf8_lossy(&d.as_ref().to_vec()).into_owned();
-                        Some((u16::try_from(status).ok()?, body))
+                        Some((u16::try_from(status).ok()?, d.as_ref().to_vec()))
                     })
             };
             let _ = send.send(got);

@@ -16,6 +16,8 @@ pub struct Words {
     pub fire_key: &'static str,
     pub fire_both: &'static str,
     pub fire_right: &'static str,
+    /// Mac 键盘上的两种，笔记本没有右边的 Control。
+    pub fire_mac: [&'static str; 2],
     /// 加入房间的窗口。
     pub join_title: &'static str,
     pub code: &'static str,
@@ -82,6 +84,7 @@ pub const ZH: Words = Words {
     fire_key: "发射键",
     fire_both: "Ctrl+Alt",
     fire_right: "右 Ctrl",
+    fire_mac: ["Control+Option", "右 Option"],
     join_title: "加入动物园",
     code: "房间码",
     name: "名字",
@@ -143,6 +146,7 @@ pub const EN: Words = Words {
     fire_key: "Fire key",
     fire_both: "Ctrl+Alt",
     fire_right: "Right Ctrl",
+    fire_mac: ["Control+Option", "Right Option"],
     join_title: "Join a zoo",
     code: "Room code",
     name: "Name",
@@ -211,6 +215,7 @@ pub const JA: Words = Words {
     fire_key: "発射キー",
     fire_both: "Ctrl+Alt",
     fire_right: "右 Ctrl",
+    fire_mac: ["Control+Option", "右 Option"],
     join_title: "動物園に入る",
     code: "部屋コード",
     name: "名前",

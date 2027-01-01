@@ -18,6 +18,13 @@
 - 没有局域网广播，也没有云端中继：两个网段不能互访就连不上，房间窗口里会写明。
 - 每台电脑只管自己的动物。位置每秒最多 30 次，丢了不补；发射、挨打、倒下走可靠通道。挨打的人说了算。
 
+## Mac 上不一样的地方
+
+- 发射键默认是 Control+Option，也可以改成右边的 Option：笔记本没有右边的 Control。不读按了哪个键，只向系统问一共敲了几下。
+- 第一次进房间时，系统会问要不要允许连接本地网络里的设备，要允许才连得上别人。
+- 宠物的钥匙和房间凭证存在 `~/Library/Application Support/MoniCat/zoo/pet.json`，只有自己的账户读得到。不放钥匙圈，因为程序每换一版系统都会再问一次登录密码。
+- 别的程序全屏时照样显示，和平时的猫一样。
+
 ## 代码
 
 | 位置 | 内容 |
@@ -29,7 +36,8 @@
 | `moni-core/src/zoo/show.rs`、`paint.rs`、`view.rs` | 画面 |
 | `moni-core/src/zoo/battle.rs` | 在内存里把几台“电脑”连起来打的测试 |
 | `moni-net` | 加入房间、直连、交战绩 |
-| `moni-cat/src/zoo.rs`、`arena.rs` | Windows 上的窗口、按键和菜单 |
+| `moni-cat/src/zoo.rs`、`arena.rs`、`zoo_window.rs` | Windows 上的窗口、按键和菜单 |
+| `moni-cat-mac/src/mac/zoo.rs`、`arena.rs`、`room.rs` | Mac 上的，和 Windows 的一一对应，改的时候两边一起改 |
 
 `engine.js` 是样机的规则，数值从这里来。`results-golden.js` 生成 `results.json`，改了经验的算法就重新生成，两个仓库一起换。
 
@@ -65,4 +73,4 @@ pwsh -ExecutionPolicy Bypass -File docs\zoo\try.ps1 -Stop    # 全部停掉、�
 - 界面上没有「退出房间」，也不能删自己的战绩（2027-01-01 定的，先不做）。要离开，由开房间的人移出，或者关掉房间。
 - 不装键盘钩子，不读按了哪个键。只有按住发射键时，看一眼有没有别的键也按着：有就当作快捷键，不发射。
 - 不告诉别人你在打字。打字时猫停着，别人看到的和你没动鼠标一样。
-- 投屏和截图里默认看不到动物园。
+- 投屏和截图里默认看不到动物园。Mac 上只是请系统略过，新版 macOS 的有些截屏方式不理会，投屏前先切回和平或退出更稳妥。
