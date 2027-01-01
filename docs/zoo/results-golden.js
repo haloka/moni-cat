@@ -1,11 +1,11 @@
 // 按 docs/zoo-protocol.md 的“一局的结果怎么算”写的第三份实现，只用来生成标准答案。
 const rnd=(s)=>()=>{s=(s+0x6d2b79f5)|0;let t=Math.imul(s^(s>>>15),1|s);t=(t+Math.imul(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296;};
-function results(slips,crown){const P=slips.map(s=>s.no),has=new Set(P),z={};for(const n of P)z[n]={no:n,ko:0,out:0,assist:0,ram:0,shot:0,taken:0,best:0,crown:0};const all=[];
- for(const s of slips){s.kos.forEach((k,i)=>{z[s.no].out++;if(has.has(k.by)){z[k.by].ko++;if(s.no===crown)z[k.by].crown++;}for(const h of new Set(k.help))if(has.has(h)&&h!==k.by&&h!==s.no)z[h].assist++;all.push([k.at,s.no,i,k.by]);});
+function results(slips,crown){const P=slips.map(s=>s.no),has=new Set(P),z={};for(const n of P)z[n]={no:n,ko:0,out:0,assist:0,ram:0,shot:0,taken:0,best:0,crown:0,paid:0};const all=[];
+ for(const s of slips){s.kos.forEach((k,i)=>{z[s.no].out++;if(has.has(k.by)){z[s.no].paid++;z[k.by].ko++;if(s.no===crown)z[k.by].crown++;}for(const h of new Set(k.help))if(has.has(h)&&h!==k.by&&h!==s.no)z[h].assist++;all.push([k.at,s.no,i,k.by]);});
   for(const h of s.hurt)if(has.has(h.by)){z[h.by].ram+=h.ram;z[h.by].shot+=h.shot;z[s.no].taken+=h.ram+h.shot;}}
  all.sort((a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2]);const st={};for(const [,v,,by] of all){if(has.has(by)){st[by]=(st[by]||0)+1;z[by].best=Math.max(z[by].best,st[by]);}st[v]=0;}
  const r=Object.values(z).sort((a,b)=>b.ko-a.ko||a.out-b.out||(b.ram+b.shot)-(a.ram+a.shot)||a.no-b.no);
- return r.map((x,i)=>({no:x.no,place:i+1,ko:x.ko,out:x.out,assist:x.assist,ram:x.ram,shot:x.shot,taken:x.taken,best:x.best,xp:P.length<2?0:15+20*x.ko+8*x.assist+5*x.out+15*x.crown+(i===0&&x.ko>0?20:0)}));}
+ return r.map((x,i)=>({no:x.no,place:i+1,ko:x.ko,out:x.out,assist:x.assist,ram:x.ram,shot:x.shot,taken:x.taken,best:x.best,xp:P.length<2?0:15+20*x.ko+8*x.assist+5*x.paid+15*x.crown+(i===0&&x.ko>0?20:0)}));}
 const cases=[];const add=(name,slips,crown)=>cases.push({name,crown,slips,want:results(slips,crown)});
 add('一个人不算',[{no:1,kos:[],hurt:[]}],0);
 add('没人倒下，比伤害再比编号',[{no:3,kos:[],hurt:[{by:1,ram:0,shot:9}]},{no:1,kos:[],hurt:[]},{no:2,kos:[],hurt:[{by:3,ram:5,shot:4}]}],0);

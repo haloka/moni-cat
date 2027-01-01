@@ -41,6 +41,8 @@ pub struct Score {
     pub best: u32,
     pub xp: u32,
     crowns: u32,
+    /// 被交了单子的人撂倒几次；被不在场的人撂倒不给经验，免得自己编。
+    paid: u32,
 }
 
 /// 只认交了单子的人。按名次排好。`crown` 是戴皇冠的人，没有就写 0。
@@ -61,6 +63,7 @@ pub fn results(slips: &[Slip], crown: No) -> Vec<Score> {
             if let Some(by) = by {
                 all[by].ko += 1;
                 all[by].crowns += u32::from(slip.no == crown);
+                all[me].paid += 1;
             }
             let mut helped: Vec<No> = down.help.clone();
             helped.sort_unstable();
@@ -98,7 +101,7 @@ pub fn results(slips: &[Slip], crown: No) -> Vec<Score> {
         s.place = i as u32 + 1;
         if !alone {
             let won = if i == 0 && s.ko > 0 { 20 } else { 0 };
-            s.xp = 15 + 20 * s.ko + 8 * s.assist + 5 * s.out + 15 * s.crowns + won;
+            s.xp = 15 + 20 * s.ko + 8 * s.assist + 5 * s.paid + 15 * s.crowns + won;
         }
     }
     all

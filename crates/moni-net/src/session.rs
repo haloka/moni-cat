@@ -64,7 +64,10 @@ pub struct Session {
 
 /// 名单没变时，一次最多等多久。
 const WAIT_SEC: u32 = 20;
-const RETRY: Duration = Duration::from_secs(30);
+/// 没交成的战绩多久以后再交。打完一局大家会同时交，服务端一次只收一家，所以错开一点。
+fn retry(port: u16) -> Duration {
+    Duration::from_secs(12 + u64::from(port % 17))
+}
 
 impl Session {
     /// `local` 为真只在本机连（开发和测试用）。
@@ -124,6 +127,7 @@ impl Session {
             stop: Arc::clone(&stop),
             files: files.clone(),
             news: say,
+            retry: retry(port),
         };
         spawn("zoo-mail", move || post.run(&letters))?;
         // 上次没交完的接着交。
@@ -285,12 +289,13 @@ struct Post {
     stop: Arc<AtomicBool>,
     files: Files,
     news: Sender<News>,
+    retry: Duration,
 }
 
 impl Post {
     fn run(self, letters: &Receiver<Mail>) {
         loop {
-            match letters.recv_timeout(RETRY) {
+            match letters.recv_timeout(self.retry) {
                 Ok(Mail::Board) => {
                     let _ = self.news.send(News::Board(self.hub.board(&self.token)));
                 }
@@ -306,7 +311,7 @@ impl Post {
         }
     }
 
-    /// 交一批，返回后面还有没有。
+    /// 交一批，返回要不要接着交下一批。
     fn hand_in(&self) -> bool {
         let batch = self.files.batch();
         if batch.is_empty() {
@@ -315,11 +320,19 @@ impl Post {
         let slips: Vec<Signed> = batch.iter().map(|(_, s)| s.clone()).collect();
         match self.hub.slips(&self.token, &slips) {
             Ok(refused) => {
-                if !refused.is_empty() {
-                    eprintln!("有 {} 张战绩服务器不收", refused.len());
+                let later = |i: usize| refused.contains(&(i, true));
+                let gone = refused.iter().filter(|(_, later)| !later).count();
+                if gone > 0 {
+                    eprintln!("有 {gone} 张战绩服务器不收");
                 }
-                batch.iter().for_each(|(path, _)| self.files.done(path));
-                batch.len() == BATCH
+                let mut done = 0;
+                for (i, (path, _)) in batch.iter().enumerate() {
+                    if !later(i) {
+                        self.files.done(path);
+                        done += 1;
+                    }
+                }
+                done > 0 && batch.len() == BATCH
             }
             Err(_) => false,
         }

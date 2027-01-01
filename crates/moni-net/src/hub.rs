@@ -415,13 +415,16 @@ impl Hub {
             .map(drop)
     }
 
-    /// 返回服务端不收的是第几张；那些再交也没用。
-    pub fn slips(&self, token: &str, slips: &[Signed]) -> Result<Vec<usize>, Why> {
+    /// 返回服务端不收的是第几张、是不是以后再交：房间今天的局数满了，明天还能交；别的再交也没用。
+    pub fn slips(&self, token: &str, slips: &[Signed]) -> Result<Vec<(usize, bool)>, Why> {
         let got = self.call("slips", Some(token), &json!({"v": 1, "slips": slips}))?;
         let bad = got["rejected"].as_array().cloned().unwrap_or_default();
         Ok(bad
             .iter()
-            .filter_map(|r| usize::try_from(r["i"].as_u64()?).ok())
+            .filter_map(|r| {
+                let i = usize::try_from(r["i"].as_u64()?).ok()?;
+                Some((i, r["why"] == "too_many"))
+            })
             .collect())
     }
 
