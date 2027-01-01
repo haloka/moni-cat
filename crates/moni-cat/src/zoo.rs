@@ -385,9 +385,8 @@ impl Zoo {
         if self.testing {
             return;
         }
-        if let Some((code, name)) = options().join.clone()
-            && Secret::load().is_none_or(|s| s.ticket.is_none())
-        {
+        // 命令行给了房间码就按码进，哪怕还记着上次的房间。
+        if let Some((code, name)) = options().join.clone() {
             self.join(&code, &name);
         } else if let Some(s) = Secret::load()
             && let (Ok(keys), Some(ticket)) = (Keys::new(Some(&s.seed)), s.ticket)
