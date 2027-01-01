@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -324,12 +324,19 @@ struct Room {
     elsewhere: Option<Instant>,
 }
 
+/// 正在后台加入房间。
+struct Joining {
+    keys: Keys,
+    name: String,
+    answer: Receiver<Result<Joined, Why>>,
+}
+
 pub struct Zoo {
     instance: HINSTANCE,
     settings: Settings,
     window: Option<ZooWindow>,
     arena: Option<Arena>,
-    joining: Option<(Keys, String, Receiver<Result<Joined, Why>>)>,
+    joining: Option<Joining>,
     room: Option<Room>,
     fight: bool,
     trigger: Trigger,
@@ -500,7 +507,11 @@ impl Zoo {
         };
         let (send, receive) = channel();
         let (code, name) = (code.to_owned(), name.trim().to_owned());
-        self.joining = Some((keys, name.clone(), receive));
+        self.joining = Some(Joining {
+            keys,
+            name: name.clone(),
+            answer: receive,
+        });
         std::thread::spawn(move || {
             let _ = send.send(hub.join(&copy, &code, &name, 0, &[]));
         });
@@ -510,13 +521,19 @@ impl Zoo {
     }
 
     fn joined(&mut self, monitors: &[Monitor]) {
-        let Some((_, _, receive)) = &self.joining else {
+        let Some(joining) = self.joining.take() else {
             return;
         };
-        let Ok(got) = receive.try_recv() else {
-            return;
+        let got = match joining.answer.try_recv() {
+            Ok(got) => got,
+            // 还没有答案，接着等。
+            Err(TryRecvError::Empty) => {
+                self.joining = Some(joining);
+                return;
+            }
+            Err(TryRecvError::Disconnected) => Err(Why::Strange),
         };
-        let (keys, name, _) = self.joining.take().expect("刚看过");
+        let Joining { keys, name, .. } = joining;
         match got {
             Ok(j) => {
                 self.settings.name = name;

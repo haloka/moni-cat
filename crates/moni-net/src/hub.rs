@@ -262,7 +262,7 @@ fn member(m: RawMember) -> Option<Member> {
         addrs: addrs
             .iter()
             .filter_map(|a| a.parse().ok())
-            .filter(|a| is_near(a))
+            .filter(is_near)
             .take(8)
             .collect(),
         record: PairedPeerRecord::with_ed25519(mldsa, ed),
