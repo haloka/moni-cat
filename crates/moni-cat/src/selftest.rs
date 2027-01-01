@@ -28,6 +28,8 @@ pub enum Suite {
     Play,
     /// 随电脑状态变的表情。
     Mood,
+    /// 单词卡，项目在 `cardtest` 里。
+    Cards,
 }
 
 /// 互动项目里模拟的操作。
@@ -124,7 +126,10 @@ impl SelfTest {
                 b.top + (f64::from(b.bottom - b.top) * fy) as i32,
             )
         };
-        if suite == Suite::Play
+        if suite == Suite::Cards {
+            // 猫待在原地就好，时间留够，结果由 `cardtest` 说了算。
+            goals.push(("单词卡".to_owned(), Goal::PassThrough, 600.0));
+        } else if suite == Suite::Play
             && let Some(m) = &primary
         {
             use Move::*;

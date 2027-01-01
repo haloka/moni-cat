@@ -2,13 +2,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod ai_window;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod card;
+#[cfg(windows)]
+mod cardtest;
+#[cfg(windows)]
 mod layered;
+#[cfg(windows)]
+mod learn;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]
 mod mouse;
+#[cfg(windows)]
+mod panel;
 #[cfg(windows)]
 mod selftest;
 #[cfg(windows)]
@@ -17,6 +27,10 @@ mod trail;
 mod tray;
 #[cfg(windows)]
 mod typing;
+#[cfg(windows)]
+mod voice;
+#[cfg(windows)]
+mod web;
 
 #[cfg(windows)]
 use std::process::ExitCode;
@@ -47,7 +61,7 @@ fn main() -> ExitCode {
     let Some((skin, args)) = text::start(&args, system_lang()).and_then(|args| skin::start(&args))
     else {
         eprintln!(
-            "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood]]",
+            "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood | cards]]",
             text::text().usage
         );
         return ExitCode::from(2);
@@ -58,9 +72,10 @@ fn main() -> ExitCode {
         ["--self-test"] => Some(Suite::Basic),
         ["--self-test", "play"] => Some(Suite::Play),
         ["--self-test", "mood"] => Some(Suite::Mood),
+        ["--self-test", "cards"] => Some(Suite::Cards),
         _ => {
             eprintln!(
-                "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood]]",
+                "{}: moni-cat [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test [play | mood | cards]]",
                 t.usage
             );
             return ExitCode::from(2);

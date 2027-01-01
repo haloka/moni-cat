@@ -38,9 +38,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::cardtest::CardTest;
 use crate::layered::LayeredSurface;
+use crate::learn::Desk;
 use crate::menu::{ContextMenuPopup, MenuAction, MenuState, SIZES, SPEEDS};
 use crate::mouse;
+use crate::panel::Do;
 use crate::selftest::{SelfTest, Suite};
 use crate::trail::Trail;
 use crate::tray::TrayIcon;
@@ -48,6 +51,7 @@ use crate::typing::Typing;
 use crate::{WM_APP_MENU_ACTION, WM_APP_TRAY_ICON};
 use moni_core::anime::Anime;
 use moni_core::brain::{Act, Brain, Frame, SCOOT_DIP, Senses, View};
+use moni_core::cards::Study;
 use moni_core::follow::{Follower, Monitor, clamp_to_desktop, monitor_at};
 use moni_core::geometry::{RectI32, scale_dip};
 use moni_core::manners::{Manners, Signs};
@@ -131,6 +135,10 @@ pub struct App {
     tray: Option<TrayIcon>,
     taskbar_created: u32,
     pub quit: bool,
+    /// 单词卡。
+    pub desk: Desk,
+    /// 单词卡的自检。
+    card_test: Option<CardTest>,
     pub self_test: Option<SelfTest>,
 }
 
@@ -166,9 +174,12 @@ impl App {
                 f64::from(DEFAULT_SPEED),
                 &monitors,
             ),
+            desk: Desk::new(self_test.is_some())?,
+            card_test: (self_test == Some(Suite::Cards)).then(CardTest::default),
             self_test: self_test.map(|suite| SelfTest::new(suite, &monitors)),
             monitors,
-            follow_on: true,
+            // 自检要它追着光标跑。
+            follow_on: self_test.is_some(),
             skin,
             speed: DEFAULT_SPEED,
             gesture: Gesture::None,
@@ -249,12 +260,21 @@ impl App {
         }
         if self.fullscreen {
             self.hide();
-            return Some(ENV_POLL.as_millis() as u32);
+            self.study_on(dt, false, true);
+            // 卡片还开着就照常走，滑动和念单词不会变慢。
+            return Some(if self.desk.card.is_open() {
+                IDLE_WAIT_MS
+            } else {
+                ENV_POLL.as_millis() as u32
+            });
         }
         // 锁屏、UAC 桌面上读不到光标，保持原样。
         let Some(input) = self.read_input() else {
             return Some(ENV_POLL.as_millis() as u32);
         };
+
+        let busy = self.menu.is_visible() || self.is_held();
+        self.study_on(dt, input.left_down, busy);
 
         let before = self.follower.center;
         let active = self.is_held();
@@ -340,6 +360,7 @@ impl App {
             || fading
             || self.follower.chasing
             || self.is_held()
+            || self.desk.is_moving()
         {
             return None;
         }
@@ -638,6 +659,18 @@ impl App {
                     play: self.play_on,
                     mood: self.mood_on,
                     lang: text::lang(),
+                    deck: self
+                        .desk
+                        .study
+                        .as_ref()
+                        .map(Study::deck)
+                        .unwrap_or_default(),
+                    pace: self
+                        .desk
+                        .study
+                        .as_ref()
+                        .map(Study::pace)
+                        .unwrap_or_default(),
                 },
             );
         }
@@ -682,7 +715,15 @@ impl App {
                 }
                 let title = wide_z(text().app_name);
                 let _ = unsafe { SetWindowTextW(self.hwnd, PCWSTR(title.as_ptr())) };
+                self.desk.redraw();
             }
+            MenuAction::Draw
+            | MenuAction::Book
+            | MenuAction::Feed
+            | MenuAction::Pace(_)
+            | MenuAction::Deck(_)
+            | MenuAction::AiSettings
+            | MenuAction::Voices => self.learn(action),
             MenuAction::Scoot => self.brain.scoot(true),
             MenuAction::Show => self.brain.show_all(),
             MenuAction::Trick => self.brain.perform(),
@@ -723,8 +764,8 @@ fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// 只用来错开眨眼的时间。
-fn seed() -> u32 {
+/// 只用来错开眨眼的时间和洗牌。
+pub fn seed() -> u32 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.subsec_nanos())
@@ -972,6 +1013,13 @@ fn main_loop(app: &RefCell<App>) -> bool {
             if msg.message == WM_QUIT {
                 return true;
             }
+            let mut pressed = Vec::new();
+            if app.borrow().desk.takes_key(&msg, &mut pressed) {
+                for what in pressed {
+                    app.borrow_mut().press_button(what, what == Do::Test);
+                }
+                continue;
+            }
             let _ = unsafe { TranslateMessage(&msg) };
             unsafe { DispatchMessageW(&msg) };
         }
@@ -983,6 +1031,12 @@ fn main_loop(app: &RefCell<App>) -> bool {
                 return true;
             }
             let wait = app.tick();
+            if let Some(mut test) = app.card_test.take() {
+                if let Some(passed) = test.observe(&mut app) {
+                    return passed;
+                }
+                app.card_test = Some(test);
+            }
             if let Some(mut test) = app.self_test.take() {
                 let done = test.observe(&app);
                 if done {

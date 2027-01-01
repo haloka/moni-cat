@@ -30,6 +30,7 @@ enum Step {
     /// 按住 Control 把猫拖开再松手。
     Drag,
     /// 抽一张单词卡，保存，再翻单词本。
+    Voice,
     Card,
 }
 
@@ -42,6 +43,10 @@ pub struct SelfTest {
     ticks: u32,
     failed: u32,
     stole_focus: bool,
+    /// 念到一半叫停过了；这一刻有没有出声；叫停后念了几句。
+    stopped: bool,
+    sounding: bool,
+    spoken: usize,
     /// 真实读到的电脑状态。
     pub reading: Reading,
 }
@@ -71,6 +76,7 @@ impl SelfTest {
         steps.push(("不按 Control 时点穿".to_owned(), Step::PassThrough));
         steps.push(("按住 Control 时接住".to_owned(), Step::Catch));
         steps.push(("按住 Control 拖动".to_owned(), Step::Drag));
+        steps.push(("念单词和例句".to_owned(), Step::Voice));
         steps.push(("抽单词卡并保存".to_owned(), Step::Card));
         Self {
             steps,
@@ -80,6 +86,9 @@ impl SelfTest {
             ticks: 0,
             failed: 0,
             stole_focus: false,
+            stopped: false,
+            sounding: false,
+            spoken: 0,
             reading: Reading::default(),
         }
     }
@@ -98,7 +107,7 @@ impl SelfTest {
                 cursor,
                 ..Default::default()
             },
-            Step::PassThrough | Step::Card => Input {
+            Step::PassThrough | Step::Voice | Step::Card => Input {
                 cursor: cat,
                 ..Default::default()
             },
@@ -154,6 +163,36 @@ impl SelfTest {
                     format!("挪了 {moved:?}，应为 {DRAG_BY:?}"),
                 )
             }),
+            // 念一下就叫停再重念：单词和例句都要念完。
+            Step::Voice => {
+                if self.ticks == 1 {
+                    app.learn(Action::Draw);
+                    app.speak();
+                } else if !self.stopped && t > 0.6 {
+                    self.stopped = true;
+                    app.voice.hush();
+                    app.speak();
+                } else if self.stopped {
+                    let sounding = app.voice.is_sounding();
+                    self.spoken += usize::from(sounding && !self.sounding);
+                    self.sounding = sounding;
+                }
+                let done = self.stopped && self.spoken > 0 && !app.voice.is_busy();
+                (done || t > 20.0).then(|| {
+                    let current = app.study.as_ref().and_then(|s| s.current());
+                    let want = current.map_or(0, |(speech, card)| {
+                        card.spoken(*speech)
+                            .iter()
+                            .filter(|s| !s.is_empty())
+                            .count()
+                    });
+                    let spoken = self.spoken;
+                    (
+                        done && want > 0 && spoken == want,
+                        format!("叫停后重念，念了 {spoken} 句，应为 {want}"),
+                    )
+                })
+            }
             Step::Card => {
                 if self.ticks == 1 {
                     app.learn(Action::Draw);

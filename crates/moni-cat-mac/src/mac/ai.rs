@@ -24,7 +24,9 @@ use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
 
-use moni_core::ai::{Provider, Request, STYLES, Settings, Trouble, Turn, reply, request};
+use moni_core::ai::{
+    Link, Provider, Request, STYLES, Settings, Trouble, Turn, cited, reply, request,
+};
 use moni_core::text::{Lang, Text, text};
 
 use super::Delegate;
@@ -41,9 +43,11 @@ pub struct Job {
     pub turns: Vec<Turn>,
     /// 新贴上的 token：能用才存进钥匙圈。为空时用钥匙圈里的。
     pub new_key: Option<String>,
+    /// 要不要让它上网搜。
+    pub search: bool,
 }
 
-type Answer = (u64, Result<String, Trouble>);
+type Answer = (u64, Result<(String, Vec<Link>), Trouble>);
 
 /// 在后台提问，答案在主循环里收。
 pub struct Line {
@@ -80,7 +84,7 @@ impl Line {
     }
 }
 
-fn answer(job: &Job) -> Result<String, Trouble> {
+fn answer(job: &Job) -> Result<(String, Vec<Link>), Trouble> {
     let account = job.provider.code();
     let key = match &job.new_key {
         Some(key) => key.clone(),
@@ -89,14 +93,25 @@ fn answer(job: &Job) -> Result<String, Trouble> {
             .and_then(|k| String::from_utf8(k).ok())
             .ok_or(Trouble::NoKey)?,
     };
-    let r = request(job.provider, &job.model, &key, &job.system, &job.turns);
+    let r = request(
+        job.provider,
+        &job.model,
+        &key,
+        &job.system,
+        &job.turns,
+        job.search,
+    );
     let (status, body) = post(&r).ok_or(Trouble::Network)?;
-    let text = reply(job.provider, status, &body)?;
+    let got = if job.search {
+        cited(job.provider, status, &body)?
+    } else {
+        (reply(job.provider, status, &body)?, Vec::new())
+    };
     if job.new_key.is_some() {
         set_generic_password(SERVICE, account, key.as_bytes())
             .map_err(|e| Trouble::Other(e.to_string()))?;
     }
-    Ok(text)
+    Ok(got)
 }
 
 /// 从钥匙圈里删掉。本来就没有也算删好了。
@@ -504,6 +519,7 @@ mod tests {
                     text: "OK?".to_owned(),
                 }],
                 new_key: Some("made-up-key".to_owned()),
+                search: false,
             };
             assert_eq!(answer(&job), Err(Trouble::BadKey), "{}", provider.label());
         }

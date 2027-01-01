@@ -1,5 +1,7 @@
 //! 发音从哪里来：英语单词先找 Wiktionary 上的真人录音，其余用系统里最自然的声音。只算不联网。
 
+use std::collections::VecDeque;
+
 use serde_json::Value;
 
 use crate::cards::encoded;
@@ -70,6 +72,55 @@ pub fn naturalness(id: &str, quality: isize) -> u8 {
         2
     } else {
         1
+    }
+}
+
+/// 接下来要一句句念的话，句子之间停一下。
+///
+/// 停顿由这里数，不用系统的“念之前先等一会”：macOS 在等的时候说自己没在念，
+/// 而且等到一半叫停的话，那个朗读器从此再也不出声。
+#[derive(Debug, Default)]
+pub struct Lines {
+    rest: VecDeque<String>,
+    /// 安静了多久。
+    quiet: f64,
+}
+
+/// 单词和例句之间停多久。
+const PAUSE: f64 = 0.45;
+
+impl Lines {
+    /// 换成这几句；前面还有录音在放的话 `after` 为真，先停一下再念。
+    pub fn set<'a>(&mut self, lines: impl IntoIterator<Item = &'a str>, after: bool) {
+        self.rest = lines
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.quiet = if after { 0.0 } else { PAUSE };
+    }
+
+    pub fn clear(&mut self) {
+        self.rest.clear();
+    }
+
+    /// 还有没念的。句子之间的停顿也算没念完。
+    pub fn is_empty(&self) -> bool {
+        self.rest.is_empty()
+    }
+
+    /// 每帧叫一次；`speaking` 是还在出声。返回现在该念的那句。
+    pub fn update(&mut self, dt: f64, speaking: bool) -> Option<String> {
+        if speaking {
+            self.quiet = 0.0;
+            return None;
+        }
+        self.quiet += dt;
+        if self.quiet < PAUSE {
+            return None;
+        }
+        self.quiet = 0.0;
+        self.rest.pop_front()
     }
 }
 
@@ -253,6 +304,27 @@ mod tests {
         assert!(premium > enhanced && enhanced > siri && siri > plain && plain > 0);
         assert_eq!(naturalness("com.apple.eloquence.ja-JP.Flo", 1), 0);
         assert_eq!(naturalness("com.apple.speech.synthesis.voice.Bells", 1), 0);
+    }
+
+    #[test]
+    fn the_example_follows_the_word_after_a_pause() {
+        let mut lines = Lines::default();
+        // 放着单词的录音，放完停一下才念例句。
+        lines.set(["", "She did."], true);
+        for _ in 0..100 {
+            assert_eq!(lines.update(0.1, true), None);
+        }
+        assert_eq!(lines.update(0.1, false), None);
+        assert!(!lines.is_empty(), "停顿的时候也算还没念完");
+        assert_eq!(lines.update(0.4, false).as_deref(), Some("She did."));
+        assert!(lines.is_empty());
+        // 没有录音就马上念第一句。
+        lines.set(["a", "b"], false);
+        assert_eq!(lines.update(0.0, false).as_deref(), Some("a"));
+        assert_eq!(lines.update(0.1, true), None);
+        assert_eq!(lines.update(0.1, false), None);
+        lines.clear();
+        assert_eq!(lines.update(9.0, false), None);
     }
 
     /// 接下来的几个动作；每次念的时候都一直等。
