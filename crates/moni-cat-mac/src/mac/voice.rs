@@ -13,14 +13,12 @@ use objc2_avf_audio::{
 use objc2_foundation::{NSData, NSString};
 
 use moni_core::cards::{Card, Speech};
-use moni_core::sound::{is_mp3, naturalness, recording, recordings_url};
+use moni_core::sound::{Lines, is_mp3, naturalness, recording, recordings_url};
 
 use super::card::download;
 
 /// 等录音等多久，再久就先用系统的声音念。
 const PATIENCE: Duration = Duration::from_secs(3);
-/// 单词和例句之间停多久。
-const PAUSE: f64 = 0.45;
 /// 比平常说话（0.5）慢一点，听得清楚。
 const RATE: f32 = 0.46;
 
@@ -40,6 +38,9 @@ type Found = (String, Option<Option<Vec<u8>>>);
 pub struct Voice {
     speaker: Retained<AVSpeechSynthesizer>,
     player: Option<Retained<AVAudioPlayer>>,
+    /// 还没念的几句，用哪个声音念。
+    lines: Lines,
+    reader: Option<Retained<AVSpeechSynthesisVoice>>,
     /// 录音存在哪里；自检时为空，不联网。
     folder: Option<PathBuf>,
     /// 这次运行里确定没有录音的词。
@@ -56,6 +57,8 @@ impl Voice {
             // SAFETY: 没有别的要求。
             speaker: unsafe { AVSpeechSynthesizer::new() },
             player: None,
+            lines: Lines::default(),
+            reader: None,
             folder,
             missing: HashMap::new(),
             waiting: None,
@@ -84,8 +87,12 @@ impl Voice {
         Some(self.say(speech, card))
     }
 
-    /// 每帧叫一次：收下录音，等着念的就念。
-    pub fn update(&mut self, now: Instant) -> Option<Said> {
+    /// 每帧叫一次：收下录音，等着念的就念，念完一句接下一句。
+    pub fn update(&mut self, dt: f64, now: Instant) -> Option<Said> {
+        let sounding = self.is_sounding();
+        if let Some(line) = self.lines.update(dt, sounding) {
+            self.read(&line);
+        }
         let mut answered = false;
         while let Ok((word, found)) = self.receive.try_recv() {
             answered |= self.waiting.as_ref().is_some_and(|w| w.1.word == word);
@@ -108,17 +115,32 @@ impl Voice {
         Some(self.say(speech, &card))
     }
 
+    /// 还在找录音、在念，或者停一下就接着念。
     pub fn is_busy(&self) -> bool {
+        self.waiting.is_some() || !self.lines.is_empty() || self.is_sounding()
+    }
+
+    pub fn is_sounding(&self) -> bool {
         // SAFETY: 没有别的要求。
-        self.waiting.is_some()
-            || unsafe {
-                self.speaker.isSpeaking() || self.player.as_ref().is_some_and(|p| p.isPlaying())
-            }
+        unsafe { self.speaker.isSpeaking() || self.player.as_ref().is_some_and(|p| p.isPlaying()) }
+    }
+
+    fn read(&self, line: &str) {
+        // SAFETY: 参数都是有效的对象，没有别的要求。
+        unsafe {
+            let words = AVSpeechUtterance::speechUtteranceWithString(&NSString::from_str(line));
+            words.setVoice(self.reader.as_deref());
+            words.setRate(RATE);
+            // 自检时照样念，但不出声。
+            words.setVolume(if self.folder.is_some() { 1.0 } else { 0.0 });
+            self.speaker.speakUtterance(&words);
+        }
     }
 
     /// 不念了：换卡片或关窗口的时候。
     pub fn hush(&mut self) {
         self.waiting = None;
+        self.lines.clear();
         // SAFETY: 没在念的时候调用也没关系。
         unsafe {
             if let Some(player) = self.player.take() {
@@ -127,6 +149,8 @@ impl Voice {
             if self.speaker.isSpeaking() {
                 self.speaker
                     .stopSpeakingAtBoundary(AVSpeechBoundary::Immediate);
+                // 叫停过的朗读器有时再也不出声，换一个新的。
+                self.speaker = AVSpeechSynthesizer::new();
             }
         }
     }
@@ -136,29 +160,17 @@ impl Voice {
             .file(speech, &card.word)
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|mp3| play(&mp3));
-        let voice = best_voice(speech);
-        let mut delay = 0.0;
+        self.reader = best_voice(speech);
         let mut parts = &card.spoken(speech)[..];
         let person = recorded.is_some();
-        if let Some((player, length)) = recorded {
+        if let Some(player) = recorded {
             self.player = Some(player);
-            delay = length + PAUSE;
             parts = &parts[1..];
         }
-        let Some(voice) = voice else {
+        if self.reader.is_none() {
             return if person { Said::Person } else { Said::Nobody };
-        };
-        for part in parts.iter().filter(|s| !s.is_empty()) {
-            // SAFETY: 参数都是有效的对象，没有别的要求。
-            unsafe {
-                let words = AVSpeechUtterance::speechUtteranceWithString(&NSString::from_str(part));
-                words.setVoice(Some(&voice));
-                words.setRate(RATE);
-                words.setPreUtteranceDelay(delay);
-                self.speaker.speakUtterance(&words);
-            }
-            delay = PAUSE;
         }
+        self.lines.set(parts.iter().copied(), person);
         if person { Said::Person } else { Said::System }
     }
 
@@ -192,14 +204,13 @@ fn keep(file: &Path, mp3: &[u8]) -> std::io::Result<()> {
     std::fs::rename(part, file)
 }
 
-/// 开始放录音，返回它有多长；坏掉的返回 `None`。
-fn play(mp3: &[u8]) -> Option<(Retained<AVAudioPlayer>, f64)> {
+/// 开始放录音；坏掉的返回 `None`。
+fn play(mp3: &[u8]) -> Option<Retained<AVAudioPlayer>> {
     let data = NSData::with_bytes(mp3);
     // SAFETY: 参数是有效的对象，没有别的要求。
     unsafe {
         let player = AVAudioPlayer::initWithData_error(AVAudioPlayer::alloc(), &data).ok()?;
-        let length = player.duration();
-        player.play().then_some((player, length))
+        player.play().then_some(player)
     }
 }
 

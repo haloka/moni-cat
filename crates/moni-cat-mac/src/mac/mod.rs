@@ -368,6 +368,8 @@ impl App {
         let now = Instant::now();
         let mut pet = Pet::new(screens, seed());
         pet.options.skin = SKIN.get();
+        // 自检要它追着光标跑。
+        pet.options.follow |= test.is_some();
         let study = open_study();
         let voices = study
             .as_ref()
@@ -747,7 +749,7 @@ impl App {
 
     /// 自动播放：念够次数就翻下一张。用户在圈字或和 AI 说话时停着等。
     fn auto_play(&mut self, dt: f64, now: Instant) {
-        let said = self.voice.update(now);
+        let said = self.voice.update(dt, now);
         self.heard(said);
         if !self.card.is_open() {
             self.auto.stop();
@@ -884,6 +886,11 @@ impl App {
         ai.save();
         self.card.show_ai(&ai.settings);
         self.ai_window.show(&ai.settings, &ai.models, "");
+        self.card.tell(if ai.settings.searches() {
+            text().ai_search_note
+        } else {
+            ""
+        });
         // 自己写的还是空的，先去写。
         if ai.settings.style == STYLES && ai.settings.custom.is_empty() {
             self.ai_window.open();
@@ -930,6 +937,7 @@ impl App {
                 text: "OK?".to_owned(),
             }],
             new_key: (!key.is_empty()).then_some(key),
+            search: false,
         });
         ai.testing = Some((id, provider));
         self.ai_window.can_test(false);
@@ -975,13 +983,18 @@ impl App {
                 system: system.clone(),
                 turns: ai.talk.outgoing(),
                 new_key: None,
+                search: ai.settings.searches(),
             });
             ai.waiting = Some(id);
-            ai.explaining.push((id, key));
+            // 新闻每天不一样，搜来的内容也不该一直存着。
+            if !ai.settings.searches() {
+                ai.explaining.push((id, key));
+            }
         }
         ai.system = system;
         ai.model = model;
         ai.asked = ai.settings.provider;
+        ai.searching = ai.settings.searches();
         self.show_talk("");
     }
 
@@ -1006,6 +1019,7 @@ impl App {
             system: ai.system.clone(),
             turns: ai.talk.outgoing(),
             new_key: None,
+            search: ai.searching,
         }));
         self.card.set_question("");
         self.show_talk("");
@@ -1016,7 +1030,8 @@ impl App {
             let t = text();
             let busy = ai.waiting.is_some();
             let last = if busy { t.ai_thinking } else { note };
-            self.card.chat(&ai.talk.shown(t), last, busy);
+            let (talk, links) = ai.talk.shown(t);
+            self.card.chat(&talk, &links, last, busy);
         }
     }
 
@@ -1051,7 +1066,7 @@ impl App {
         // 卡片已经换掉也把解释留着，钱都花了。
         let key = ai.explaining.iter().position(|x| x.0 == id);
         if let Some((_, key)) = key.map(|i| ai.explaining.swap_remove(i))
-            && let Ok(words) = &answer
+            && let Ok((words, _)) = &answer
             && let Err(err) = ai.explained.keep(key, words)
         {
             eprintln!("{}: {err}", t.book_failed);
@@ -1060,8 +1075,9 @@ impl App {
             return;
         }
         let note = match answer {
-            Ok(words) => {
+            Ok((words, links)) => {
                 ai.talk.add(Who::Ai, &words);
+                ai.talk.cite(links);
                 self.pet.brain.react(Reaction::Eureka);
                 String::new()
             }
@@ -1268,6 +1284,7 @@ struct Ai {
     talk: Talk,
     /// 这段对话开始时用的是哪一家、哪个模型和什么规则。
     asked: Provider,
+    searching: bool,
     model: String,
     system: String,
     /// 对话正在等哪个回答。
@@ -1290,6 +1307,7 @@ impl Ai {
             .filter(|list| is_model_list(list));
         Some(Self {
             asked: settings.provider,
+            searching: false,
             settings,
             explained,
             models: models.unwrap_or_else(|| MODELS.to_owned()),

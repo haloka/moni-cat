@@ -25,6 +25,15 @@ jobs:
       - run: cargo test --workspace --locked
       # macOS 只在手动触发时才真编，这里先保证它没被改坏。
       - run: cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+      # 要用真的 Windows 的声音、网络和窗口；这些会受环境影响，失败只提示，不挡住打包。
+      - name: 发音、连网和单词卡自检
+        continue-on-error: true
+        shell: bash
+        run: |
+          failed=0
+          cargo test -p moni-cat --locked -- --ignored || failed=1
+          cargo run -p moni-cat --locked -- --lang zh --self-test cards || failed=1
+          exit $failed
       - run: cargo build -p moni-cat --release --locked
       - run: Compress-Archive target/release/moni-cat.exe moni-cat-windows-x64.zip
       - uses: actions/upload-artifact@v7

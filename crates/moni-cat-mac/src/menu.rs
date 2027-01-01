@@ -57,7 +57,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            follow: true,
+            follow: false,
             skin: Skin::default(),
             size: 80,
             speed: 900,
@@ -152,7 +152,7 @@ pub fn entries(t: &Text) -> Vec<Entry> {
     all
 }
 
-/// 单词卡的几项，目前只有 Mac 版有。
+/// 单词卡的几项。
 fn learning(t: &Text) -> [Entry; 7] {
     [
         Entry::Item(t.draw_card, Action::Draw),
@@ -217,6 +217,15 @@ mod tests {
                     }
                     "on" => windows.push(t.on),
                     "off" => windows.push(t.off),
+                    "draw_card" => windows.push(t.draw_card),
+                    "word_book" => windows.push(t.word_book),
+                    "feed_word" => windows.push(t.feed_word),
+                    "pace" => windows.push(t.pace),
+                    "paces" => windows.extend(t.paces),
+                    "decks" => windows.push(t.decks),
+                    "deck_names" => windows.extend(t.deck_names),
+                    "ai_settings" => windows.push(t.ai_settings),
+                    "better_voice" => windows.push(t.better_voice),
                     "show_all" => windows.push(t.show_all),
                     "trick" => windows.push(t.trick),
                     "scoot" => windows.push(t.scoot),
@@ -228,9 +237,6 @@ mod tests {
             }
             let mut ours = Vec::new();
             for entry in entries(t) {
-                if learning(t).contains(&entry) {
-                    continue;
-                }
                 match entry {
                     Entry::Header(s) | Entry::Item(s, _) => ours.push(s),
                     Entry::Group(s, items) => {
@@ -261,6 +267,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(follow, [false, true]);
+        assert_eq!(follow, [true, false]);
     }
 }

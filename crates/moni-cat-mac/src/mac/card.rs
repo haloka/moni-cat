@@ -7,10 +7,10 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSEvent,
-    NSEventModifierFlags, NSEventType, NSFont, NSFontWeightMedium, NSFontWeightRegular, NSPanel,
-    NSPasteboard, NSPasteboardTypeString, NSPopUpButton, NSScrollView, NSStatusWindowLevel,
-    NSTextAlignment, NSTextField, NSTextInputClient, NSTextView, NSView,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSEventModifierFlags, NSEventType, NSFont, NSFontWeightMedium, NSFontWeightRegular,
+    NSLinkAttributeName, NSPanel, NSPasteboard, NSPasteboardTypeString, NSPopUpButton,
+    NSScrollView, NSStatusWindowLevel, NSTextAlignment, NSTextField, NSTextInputClient, NSTextView,
+    NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSData, NSRange, NSString, NSURL};
@@ -412,7 +412,7 @@ impl CardWindow {
     }
 
     /// 打开对话并写上内容，最后一行是正在想或者出错的原因。
-    pub fn chat(&self, talk: &str, last: &str, busy: bool) {
+    pub fn chat(&self, talk: &str, links: &[(usize, usize, String)], last: &str, busy: bool) {
         self.arrange(true, !self.mode.isHidden());
         let gap = if talk.is_empty() || last.is_empty() {
             ""
@@ -423,6 +423,21 @@ impl CardWindow {
             let text = NSString::from_str(&format!("{talk}{gap}{last}"));
             view.setString(&text);
             view.setTextColor(Some(&NSColor::labelColor()));
+            for (from, to, url) in links {
+                // SAFETY: 主线程上用；链接的值就该是 NSURL，范围在刚写上的文字里。
+                unsafe {
+                    if let (Some(store), Some(url)) = (
+                        view.textStorage(),
+                        NSURL::URLWithString(&NSString::from_str(url)),
+                    ) {
+                        store.addAttribute_value_range(
+                            NSLinkAttributeName,
+                            &url,
+                            NSRange::new(*from, to - from),
+                        );
+                    }
+                }
+            }
             // 追问时翻到最新的；第一次的解释从头看。
             let end = if talk.contains(moni_core::text::text().ai_you) || talk.is_empty() {
                 text.length()

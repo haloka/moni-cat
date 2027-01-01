@@ -497,7 +497,10 @@ mod tests {
     }
 
     fn pet() -> Pet {
-        Pet::new(desk(), 7)
+        let mut pet = Pet::new(desk(), 7);
+        assert!(!pet.options.follow, "预设待在原地");
+        pet.options.follow = true;
+        pet
     }
 
     fn at(x: i32, y: i32) -> Input {

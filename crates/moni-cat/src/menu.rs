@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::sync::OnceLock;
 
@@ -10,12 +10,13 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
     DEFAULT_PITCH, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CENTER, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FF_DONTCARE, FW_BOLD,
-    FW_NORMAL, GdiFlush, GetMonitorInfoW, HBITMAP, HDC, HFONT, HGDIOBJ, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+    FF_DONTCARE, FW_BOLD, FW_NORMAL, GdiFlush, GetMonitorInfoW, HBITMAP, HDC, HFONT, HGDIOBJ,
+    InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_LBUTTON,
@@ -34,12 +35,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::WM_APP_MENU_ACTION;
+use moni_core::cards::{Deck, Pace};
 use moni_core::geometry::{RectI32, scale_dip, unpack_signed_point};
 use moni_core::skin::Skin;
 use moni_core::text::{self, Lang, Text};
 
+/// 左半栏多宽（DIP），右半栏是单词卡：都排在一栏会比屏幕还高。
+const LEFT_WIDTH_DIP: i32 = 246;
 /// Logical width of the dark-glass context menu in DIP.
-pub const MENU_WIDTH_DIP: i32 = 246;
+pub const MENU_WIDTH_DIP: i32 = LEFT_WIDTH_DIP + 300;
 
 /// Minimum allowed font size in logical DIP (strictly >= 12 DIP, ensuring >= 9px at every DPI).
 pub const MIN_MENU_FONT_DIP: i32 = 12;
@@ -49,8 +53,6 @@ pub const ITEM_FONT_DIP: i32 = 13;
 const MENU_CLASS_NAME: PCWSTR = w!("MoniCat.Menu.v1");
 const MENU_DISMISS_TIMER_ID: usize = 0x5045_5401;
 const MENU_DISMISS_POLL_MS: u32 = 25;
-/// 只为这一个常量打开 `Win32_UI_Controls` 不划算，编译要多花不少。
-const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// 大小档位（DIP）。
 pub const SIZES: [(u32, &str); 4] = [(56, "56"), (80, "80"), (112, "112"), (144, "144")];
@@ -66,6 +68,19 @@ pub enum MenuAction {
     Play(bool),
     Mood(bool),
     Lang(Lang),
+    /// 抽一张单词卡。
+    Draw,
+    /// 翻自己的单词本。
+    Book,
+    /// 把剪贴板里的单词放进单词本。
+    Feed,
+    /// 多久跳出一张卡。
+    Pace(Pace),
+    /// 换词库，并抽一张。
+    Deck(Deck),
+    AiSettings,
+    /// 去系统设置下载声音。
+    Voices,
     Scoot,
     Show,
     /// 演一个才艺，每次换下一个。
@@ -75,13 +90,18 @@ pub enum MenuAction {
 }
 
 impl MenuAction {
-    pub const fn to_wparam(self) -> usize {
+    pub fn to_wparam(self) -> usize {
         match self {
             Self::Exit => 1,
             Self::ResetToTaskbar => 2,
             Self::Scoot => 3,
             Self::Show => 4,
             Self::Trick => 5,
+            Self::Draw => 6,
+            Self::Book => 7,
+            Self::Feed => 8,
+            Self::AiSettings => 9,
+            Self::Voices => 10,
             Self::Follow(on) => 0x1_0000 + on as usize,
             Self::Size(v) => 0x2_0000 + v as usize,
             Self::Speed(v) => 0x3_0000 + v as usize,
@@ -89,10 +109,12 @@ impl MenuAction {
             Self::Mood(on) => 0x5_0000 + on as usize,
             Self::Lang(l) => 0x6_0000 + l.to_code() as usize,
             Self::Skin(s) => 0x7_0000 + s.to_code() as usize,
+            Self::Deck(deck) => 0x8_0000 + index(&Deck::ALL, deck),
+            Self::Pace(pace) => 0x9_0000 + index(&Pace::ALL, pace),
         }
     }
 
-    pub const fn from_wparam(v: usize) -> Option<Self> {
+    pub fn from_wparam(v: usize) -> Option<Self> {
         let low = (v & 0xFFFF) as u32;
         match (v >> 16, low) {
             (0, 1) => Some(Self::Exit),
@@ -100,22 +122,27 @@ impl MenuAction {
             (0, 3) => Some(Self::Scoot),
             (0, 4) => Some(Self::Show),
             (0, 5) => Some(Self::Trick),
+            (0, 6) => Some(Self::Draw),
+            (0, 7) => Some(Self::Book),
+            (0, 8) => Some(Self::Feed),
+            (0, 9) => Some(Self::AiSettings),
+            (0, 10) => Some(Self::Voices),
             (1, 0 | 1) => Some(Self::Follow(low == 1)),
             (2, _) => Some(Self::Size(low)),
             (3, _) => Some(Self::Speed(low)),
             (4, 0 | 1) => Some(Self::Play(low == 1)),
             (5, 0 | 1) => Some(Self::Mood(low == 1)),
-            (6, code) => match Lang::from_code(code) {
-                Some(lang) => Some(Self::Lang(lang)),
-                None => None,
-            },
-            (7, code) => match Skin::from_code(code) {
-                Some(skin) => Some(Self::Skin(skin)),
-                None => None,
-            },
+            (6, code) => Lang::from_code(code).map(Self::Lang),
+            (7, code) => Skin::from_code(code).map(Self::Skin),
+            (8, i) => Deck::ALL.get(i as usize).copied().map(Self::Deck),
+            (9, i) => Pace::ALL.get(i as usize).copied().map(Self::Pace),
             _ => None,
         }
     }
+}
+
+fn index<T: PartialEq>(all: &[T], one: T) -> usize {
+    all.iter().position(|x| *x == one).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,6 +154,8 @@ pub struct MenuState {
     pub play: bool,
     pub mood: bool,
     pub lang: Lang,
+    pub deck: Deck,
+    pub pace: Pace,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,7 +187,8 @@ pub struct MenuLayout {
     pub width_dip: i32,
     pub height_dip: i32,
     pub headers: Vec<MenuSectionHeader>,
-    pub dividers_y_dip: Vec<i32>,
+    /// 从哪到哪，以及多高。
+    pub dividers_dip: Vec<((i32, i32), i32)>,
     pub items: Vec<MenuHitItem>,
 }
 
@@ -168,22 +198,23 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
     const HEADER_H: i32 = 22;
     const ROW_H: i32 = 30;
     const GAP: i32 = 2;
-    const RIGHT: i32 = MENU_WIDTH_DIP - PAD_X;
 
     let mut out = MenuLayout {
         lang: state.lang,
         width_dip: MENU_WIDTH_DIP,
         height_dip: 0,
         headers: Vec::new(),
-        dividers_y_dip: Vec::new(),
+        dividers_dip: Vec::new(),
         items: Vec::new(),
     };
     let mut y = 8;
+    // 现在排的这一栏从哪到哪。
+    let column = Cell::new((PAD_X, LEFT_WIDTH_DIP - PAD_X));
 
     let header = |out: &mut MenuLayout, y: &mut i32, label| {
         out.headers.push(MenuSectionHeader {
             label,
-            rect_dip: RectI32::new(PAD_X + 6, *y, RIGHT, *y + HEADER_H),
+            rect_dip: RectI32::new(column.get().0 + 6, *y, column.get().1, *y + HEADER_H),
             font_dip: HEADER_FONT_DIP,
         });
         *y += HEADER_H + GAP;
@@ -192,7 +223,7 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
         out.items.push(MenuHitItem {
             action,
             label,
-            rect_dip: RectI32::new(PAD_X, *y, RIGHT, *y + ROW_H),
+            rect_dip: RectI32::new(column.get().0, *y, column.get().1, *y + ROW_H),
             font_dip: ITEM_FONT_DIP,
             visual,
         });
@@ -200,9 +231,10 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
     };
     let pills = |out: &mut MenuLayout, y: &mut i32, items: &[(MenuAction, &'static str, bool)]| {
         let n = items.len() as i32;
-        let w = (RIGHT - PAD_X - 6 * (n - 1)) / n;
+        let (from, to) = column.get();
+        let w = (to - from - 6 * (n - 1)) / n;
         for (i, &(action, label, selected)) in items.iter().enumerate() {
-            let left = PAD_X + (w + 6) * i as i32;
+            let left = from + (w + 6) * i as i32;
             out.items.push(MenuHitItem {
                 action,
                 label,
@@ -215,7 +247,7 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
     };
     let divider = |out: &mut MenuLayout, y: &mut i32| {
         *y += 4;
-        out.dividers_y_dip.push(*y);
+        out.dividers_dip.push((column.get(), *y));
         *y += 6;
     };
 
@@ -258,6 +290,42 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
     divider(&mut out, &mut y);
 
     let plain = MenuItemVisual::Action { danger: false };
+    let left = (
+        column.replace((LEFT_WIDTH_DIP + PAD_X, MENU_WIDTH_DIP - PAD_X)),
+        y,
+    );
+    y = 8;
+    row(&mut out, &mut y, MenuAction::Draw, t.draw_card, plain);
+    row(&mut out, &mut y, MenuAction::Book, t.word_book, plain);
+    row(&mut out, &mut y, MenuAction::Feed, t.feed_word, plain);
+    divider(&mut out, &mut y);
+    header(&mut out, &mut y, t.pace);
+    let paces: Vec<_> = std::iter::zip(t.paces, Pace::ALL)
+        .map(|(label, p)| (MenuAction::Pace(p), label, state.pace == p))
+        .collect();
+    for pair in paces.chunks(2) {
+        pills(&mut out, &mut y, pair);
+    }
+    header(&mut out, &mut y, t.decks);
+    for (label, deck) in std::iter::zip(t.deck_names, Deck::ALL) {
+        let visual = MenuItemVisual::Radio {
+            checked: state.deck == deck,
+        };
+        row(&mut out, &mut y, MenuAction::Deck(deck), label, visual);
+    }
+    divider(&mut out, &mut y);
+    row(
+        &mut out,
+        &mut y,
+        MenuAction::AiSettings,
+        t.ai_settings,
+        plain,
+    );
+    row(&mut out, &mut y, MenuAction::Voices, t.better_voice, plain);
+    let right_height = y;
+    column.set(left.0);
+    y = left.1;
+
     row(&mut out, &mut y, MenuAction::Show, t.show_all, plain);
     row(&mut out, &mut y, MenuAction::Trick, t.trick, plain);
     row(&mut out, &mut y, MenuAction::Scoot, t.scoot, plain);
@@ -269,7 +337,7 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
         t.exit,
         MenuItemVisual::Action { danger: true },
     );
-    out.height_dip = y + 6;
+    out.height_dip = y.max(right_height) + 6;
     out
 }
 
@@ -304,15 +372,15 @@ pub fn compute_menu_origin(
     (x.clamp(work.left, max_x), y.clamp(work.top, max_y))
 }
 
-#[derive(Clone, Copy)]
-struct Rgb([f32; 3]);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rgb([f32; 3]);
 
 impl Rgb {
-    const fn from_u8(r: u8, g: u8, b: u8) -> Self {
+    pub const fn from_u8(r: u8, g: u8, b: u8) -> Self {
         Self([r as f32, g as f32, b as f32])
     }
 
-    fn mix(self, other: Self, t: f32) -> Self {
+    pub fn mix(self, other: Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         Self([
             self.0[0] + (other.0[0] - self.0[0]) * t,
@@ -329,12 +397,12 @@ impl Rgb {
         (Self::ch(self.0[0]) << 16) | (Self::ch(self.0[1]) << 8) | Self::ch(self.0[2])
     }
 
-    fn colorref(self) -> COLORREF {
+    pub fn colorref(self) -> COLORREF {
         COLORREF(Self::ch(self.0[0]) | (Self::ch(self.0[1]) << 8) | (Self::ch(self.0[2]) << 16))
     }
 }
 
-struct MenuDibCanvas {
+pub struct MenuDibCanvas {
     dc: HDC,
     bitmap: HBITMAP,
     old_bitmap: HGDIOBJ,
@@ -344,7 +412,7 @@ struct MenuDibCanvas {
 }
 
 impl MenuDibCanvas {
-    fn create(target: HDC, width: i32, height: i32) -> Option<Self> {
+    pub fn create(target: HDC, width: i32, height: i32) -> Option<Self> {
         let width = width.max(1);
         let height = height.max(1);
         unsafe {
@@ -403,7 +471,7 @@ impl MenuDibCanvas {
         }
     }
 
-    fn fill_gradient_glass(&mut self, top: Rgb, bottom: Rgb) {
+    pub fn fill_gradient_glass(&mut self, top: Rgb, bottom: Rgb) {
         let w = self.width;
         let h = self.height.max(1);
         let pixels = self.pixels();
@@ -415,7 +483,11 @@ impl MenuDibCanvas {
         }
     }
 
-    fn shade(&mut self, bounds: [f32; 4], mut sample: impl FnMut(f32, f32) -> Option<(Rgb, f32)>) {
+    pub fn shade(
+        &mut self,
+        bounds: [f32; 4],
+        mut sample: impl FnMut(f32, f32) -> Option<(Rgb, f32)>,
+    ) {
         let width = self.width;
         let x0 = (bounds[0].floor() as i32).max(0);
         let y0 = (bounds[1].floor() as i32).max(0);
@@ -448,7 +520,13 @@ impl MenuDibCanvas {
         }
     }
 
-    fn round_rect(&mut self, rect: [f32; 4], radius: f32, fill: Rgb, border: Option<(Rgb, f32)>) {
+    pub fn round_rect(
+        &mut self,
+        rect: [f32; 4],
+        radius: f32,
+        fill: Rgb,
+        border: Option<(Rgb, f32)>,
+    ) {
         self.shade(
             [rect[0] - 1.0, rect[1] - 1.0, rect[2] + 1.0, rect[3] + 1.0],
             |x, y| {
@@ -485,7 +563,7 @@ impl MenuDibCanvas {
         });
     }
 
-    fn fill_rect_px(&mut self, r: [i32; 4], color: Rgb) {
+    pub fn fill_rect_px(&mut self, r: [i32; 4], color: Rgb) {
         let x0 = r[0].max(0);
         let y0 = r[1].max(0);
         let x1 = r[2].min(self.width);
@@ -503,7 +581,7 @@ impl MenuDibCanvas {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_text(
+    pub fn draw_text(
         &self,
         lang: Lang,
         label: &str,
@@ -524,22 +602,23 @@ impl MenuDibCanvas {
         }
         let mut utf16: Vec<u16> = label.encode_utf16().collect();
         let mut r = rect;
+        // 会换行的从上往下排，其余的上下居中。
+        let place = if align.contains(DT_WORDBREAK) {
+            DT_NOPREFIX
+        } else {
+            DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX
+        };
         unsafe {
             let old = SelectObject(self.dc, HGDIOBJ(font.0));
             SetBkMode(self.dc, TRANSPARENT);
             SetTextColor(self.dc, color.colorref());
-            DrawTextW(
-                self.dc,
-                &mut utf16,
-                &mut r,
-                align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
+            DrawTextW(self.dc, &mut utf16, &mut r, align | place);
             SelectObject(self.dc, old);
             let _ = DeleteObject(HGDIOBJ(font.0));
         }
     }
 
-    fn present(&self, target: HDC) {
+    pub fn present(&self, target: HDC) {
         let _ = unsafe {
             BitBlt(
                 target,
@@ -566,7 +645,7 @@ impl Drop for MenuDibCanvas {
     }
 }
 
-fn sdf_round_rect(x: f32, y: f32, rect: [f32; 4], radius: f32) -> f32 {
+pub fn sdf_round_rect(x: f32, y: f32, rect: [f32; 4], radius: f32) -> f32 {
     let [x0, y0, x1, y1] = rect;
     let hw = (x1 - x0) * 0.5;
     let hh = (y1 - y0) * 0.5;
@@ -585,7 +664,7 @@ const fn font_family(lang: Lang) -> &'static str {
     }
 }
 
-fn create_menu_font(lang: Lang, font_dip: i32, dpi: u32, bold: bool) -> HFONT {
+pub fn create_menu_font(lang: Lang, font_dip: i32, dpi: u32, bold: bool) -> HFONT {
     let mut wide: Vec<u16> = font_family(lang).encode_utf16().take(31).collect();
     wide.push(0);
     let height = -scale_dip(font_dip.max(MIN_MENU_FONT_DIP), dpi).max(12);
@@ -614,12 +693,12 @@ fn create_menu_font(lang: Lang, font_dip: i32, dpi: u32, bold: bool) -> HFONT {
     }
 }
 
-fn unscale_dip(px: i32, dpi: u32) -> i32 {
+pub fn unscale_dip(px: i32, dpi: u32) -> i32 {
     let safe_dpi = i64::from(dpi.max(48));
     ((i64::from(px) * 96 + safe_dpi / 2) / safe_dpi) as i32
 }
 
-fn scale_rect(r: RectI32, dpi: u32) -> RECT {
+pub fn scale_rect(r: RectI32, dpi: u32) -> RECT {
     RECT {
         left: scale_dip(r.left, dpi),
         top: scale_dip(r.top, dpi),
@@ -670,11 +749,14 @@ fn paint_menu(
     canvas.fill_rect_px([edge, edge, half_w, edge + accent_h], accent_amber);
     canvas.fill_rect_px([half_w, edge, w - edge, edge + accent_h], accent_cyan);
 
-    for &div_y in &layout.dividers_y_dip {
-        let py = scale_dip(div_y, dpi);
-        let pad = scale_dip(12, dpi);
-        canvas.fill_rect_px([pad, py, w - pad, py + edge], divider_col);
+    for &((from, to), y) in &layout.dividers_dip {
+        let py = scale_dip(y, dpi);
+        let (from, to) = (scale_dip(from + 2, dpi), scale_dip(to - 2, dpi));
+        canvas.fill_rect_px([from, py, to, py + edge], divider_col);
     }
+    let middle = scale_dip(LEFT_WIDTH_DIP, dpi);
+    let pad = scale_dip(12, dpi);
+    canvas.fill_rect_px([middle, pad, middle + edge, h - pad], divider_col);
 
     for hdr in &layout.headers {
         let r = scale_rect(hdr.rect_dip, dpi);
@@ -809,13 +891,15 @@ impl ContextMenuPopup {
 
         let layout = build_menu_layout(
             &MenuState {
-                follow: true,
+                follow: false,
                 skin: Skin::default(),
                 size: 80,
                 speed: 900,
                 play: true,
                 mood: true,
                 lang: text::lang(),
+                deck: Deck::default(),
+                pace: Pace::default(),
             },
             text::text(),
         );
@@ -1206,6 +1290,8 @@ mod tests {
         play: true,
         mood: true,
         lang: Lang::Zh,
+        deck: Deck::JaN3,
+        pace: Pace::Focus,
     };
 
     /// 真的用系统字体量一遍，三种语言在常见缩放下都放得下，不会被切掉。
@@ -1260,7 +1346,16 @@ mod tests {
         let layout = build_menu_layout(&STATE, Lang::Zh.text());
         assert_eq!(
             layout.items.len(),
-            2 + Skin::ALL.len() + SIZES.len() + SPEEDS.len() + 4 + Lang::ALL.len() + 5
+            2 + Skin::ALL.len()
+                + SIZES.len()
+                + SPEEDS.len()
+                + 4
+                + Lang::ALL.len()
+                + 5
+                + 3
+                + Pace::ALL.len()
+                + Deck::ALL.len()
+                + 2
         );
         for item in &layout.items {
             let r = item.rect_dip;
@@ -1285,7 +1380,9 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(selected, 7);
+        assert_eq!(selected, 9);
+        // 常见的小屏幕也放得下。
+        assert!(layout.height_dip <= 720, "{}", layout.height_dip);
     }
 
     #[test]

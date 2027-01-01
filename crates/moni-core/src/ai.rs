@@ -5,10 +5,11 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::cards::{Card, ONLINE, Speech, read, table, write};
+use crate::cards::{Card, ONLINE, Speech, encoded, read, table, write};
 use crate::text::{Lang, Text};
 
 /// 一个问题最多几个字。
@@ -16,7 +17,11 @@ pub const LONGEST_QUESTION: usize = 500;
 /// 追问时带上最近几句，再早的不带，免得越聊越贵。
 const REMEMBERED: usize = 12;
 /// 内置的讲法有几种；再加一种自己写的。
-pub const STYLES: usize = 4;
+pub const STYLES: usize = 5;
+/// 新闻时事：要让 AI 上网搜。
+const NEWS: usize = 4;
+/// 找多少天之内的文章。
+const RECENT_DAYS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Provider {
@@ -116,7 +121,79 @@ pub fn request(
     key: &str,
     system: &str,
     turns: &[Turn],
+    search: bool,
 ) -> Request {
+    let mut made = plain_request(provider, model, key, system, turns);
+    if search {
+        // 只有 Google 能直接限定日期，OpenAI 靠规则里写的日期。
+        made.body["tools"] = match provider {
+            Provider::Google => {
+                let now = now();
+                json!([{"google_search": {"timeRangeFilter": {
+                    "startTime": format!("{}T00:00:00Z", date(now - RECENT_DAYS * DAY)),
+                    "endTime": time(now),
+                }}}])
+            }
+            Provider::OpenAi => json!([{"type": "web_search"}]),
+        };
+    }
+    Request {
+        url: made.url,
+        headers: made.headers,
+        body: made.body.to_string(),
+    }
+}
+
+const DAY: u64 = 24 * 60 * 60;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        .max(RECENT_DAYS * DAY)
+}
+
+/// 1970 年起的秒数是哪一天，写成 2026-12-31。
+fn date(secs: u64) -> String {
+    let mut days = secs / DAY;
+    let mut year = 1970;
+    let leap = |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    while days >= 365 + u64::from(leap(year)) {
+        days -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let february = 28 + u64::from(leap(year));
+    let mut month = 1;
+    for length in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+        if days < length {
+            break;
+        }
+        days -= length;
+        month += 1;
+    }
+    format!("{year}-{month:02}-{:02}", days + 1)
+}
+
+/// 同一刻写成 2026-12-31T09:05:00Z。
+fn time(secs: u64) -> String {
+    let s = secs % DAY;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    format!("{}T{h:02}:{m:02}:{s:02}Z", date(secs))
+}
+
+struct Draft {
+    url: String,
+    headers: Vec<(&'static str, String)>,
+    body: Value,
+}
+
+fn plain_request(
+    provider: Provider,
+    model: &str,
+    key: &str,
+    system: &str,
+    turns: &[Turn],
+) -> Draft {
     match provider {
         Provider::Google => {
             let contents: Vec<Value> = turns
@@ -126,7 +203,7 @@ pub fn request(
                     json!({"role": role, "parts": [{"text": t.text}]})
                 })
                 .collect();
-            Request {
+            Draft {
                 url: format!(
                     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
                 ),
@@ -134,8 +211,7 @@ pub fn request(
                 body: json!({
                     "systemInstruction": {"parts": [{"text": system}]},
                     "contents": contents,
-                })
-                .to_string(),
+                }),
             }
         }
         Provider::OpenAi => {
@@ -150,7 +226,7 @@ pub fn request(
                     json!({"role": role, "content": t.text})
                 })
                 .collect();
-            Request {
+            Draft {
                 url: "https://api.openai.com/v1/responses".to_owned(),
                 headers: vec![("Authorization", format!("Bearer {key}"))],
                 body: json!({
@@ -159,8 +235,7 @@ pub fn request(
                     "input": input,
                     "reasoning": {"effort": "low"},
                     "store": false,
-                })
-                .to_string(),
+                }),
             }
         }
     }
@@ -175,6 +250,8 @@ pub enum Trouble {
     /// 额度用完或者问得太快。
     Quota,
     Network,
+    /// 上网搜要用开了付费的账户。
+    Search,
     /// 对方说的原因。
     Other(String),
 }
@@ -186,9 +263,95 @@ impl Trouble {
             Self::BadKey => t.ai_bad_key.to_owned(),
             Self::Quota => t.ai_quota.to_owned(),
             Self::Network => t.ai_network.to_owned(),
+            Self::Search => t.ai_search_refused.to_owned(),
             Self::Other(why) => format!("{}: {why}", t.ai_failed),
         }
     }
+}
+
+/// 答案里引用的网页，或者它搜了什么。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Link {
+    pub title: String,
+    pub url: String,
+}
+
+/// 上网搜过的回答：正文，以及引用的网页。
+pub fn cited(provider: Provider, status: u16, body: &str) -> Result<(String, Vec<Link>), Trouble> {
+    let text = reply(provider, status, body).map_err(|why| match why {
+        // 免费的 token 不能搜，两家回的都是额度或权限不够。
+        Trouble::Quota => Trouble::Search,
+        Trouble::Other(why) if why.starts_with("403") => Trouble::Search,
+        why => why,
+    })?;
+    let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut links: Vec<Link> = Vec::new();
+    let mut add = |title: &Value, url: &Value| {
+        let url = url
+            .as_str()
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))?;
+        if let Some(at) = links.iter().position(|l| l.url == url) {
+            return Some(at + 1);
+        }
+        let title = title.as_str().map(str::trim).filter(|t| !t.is_empty());
+        let title: String = title.unwrap_or(url).chars().take(60).collect();
+        links.push(Link {
+            title: title.replace(['\n', '\r'], " "),
+            url: url.to_owned(),
+        });
+        Some(links.len())
+    };
+    let text = match provider {
+        Provider::Google => {
+            let found = &value["candidates"][0]["groundingMetadata"];
+            for chunk in list(&found["groundingChunks"]) {
+                add(&chunk["web"]["title"], &chunk["web"]["uri"]);
+            }
+            // Google 要求一起列出它搜了什么。
+            for query in list(&found["webSearchQueries"]) {
+                if let Some(q) = query.as_str() {
+                    let url = format!("https://www.google.com/search?q={}", encoded(q));
+                    add(&json!(format!("Google: {q}")), &json!(url));
+                }
+            }
+            text
+        }
+        Provider::OpenAi => {
+            let mut whole = String::new();
+            for part in list(&value["output"])
+                .iter()
+                .filter(|o| o["type"] == "message")
+                .flat_map(|o| list(&o["content"]))
+            {
+                let mut chars: Vec<char> =
+                    part["text"].as_str().unwrap_or_default().chars().collect();
+                let mut marks = Vec::new();
+                for a in list(&part["annotations"]) {
+                    let at = |name: &str| a[name].as_u64().and_then(|n| usize::try_from(n).ok());
+                    if let (Some(n), Some(from), Some(to)) = (
+                        add(&a["title"], &a["url"]),
+                        at("start_index"),
+                        at("end_index"),
+                    ) {
+                        marks.push((from, to, n));
+                    }
+                }
+                // 正文里夹着的长网址换成 [1] 这样的编号；从后往前换，位置才不会乱。
+                marks.sort_unstable();
+                let mut limit = chars.len();
+                for (from, to, n) in marks.into_iter().rev() {
+                    if from <= to && to <= limit {
+                        chars.splice(from..to, format!("[{n}]").chars());
+                        limit = from;
+                    }
+                }
+                whole.extend(chars);
+            }
+            whole.trim().to_owned()
+        }
+    };
+    Ok((text, links))
 }
 
 /// 读回复：状态码和正文。
@@ -321,6 +484,11 @@ impl Settings {
         t.ai_styles.get(self.style).map_or(&self.custom, |s| s.1)
     }
 
+    /// 这种讲法要不要上网搜。
+    pub fn searches(&self) -> bool {
+        self.style == NEWS
+    }
+
     /// 每次都带上的规则。内置的讲法只准谈这个单词；自己写的不加这条，由用户决定。
     pub fn system(&self, lang: Lang) -> String {
         let answer_in = match lang {
@@ -335,6 +503,16 @@ impl Settings {
              Write plain text for a small window: short lines, 【】 around section titles, \
              no Markdown symbols and no tables. If you are not sure about something, say so.\n"
         );
+        if self.style == NEWS {
+            let now = now();
+            rules += &format!(
+                "Today is {}. Search the web and use only articles published on or after {}. \
+                 Say which outlet and date each one is from. Never invent an article, a quote \
+                 or a date; if you find none that use the word, say so.\n",
+                date(now),
+                date(now - RECENT_DAYS * DAY)
+            );
+        }
         if self.style < STYLES {
             rules += "Only discuss this card and closely related language questions. \
                       If asked about anything else, say in one sentence that you can only help \
@@ -366,12 +544,15 @@ pub fn introduce(speech: Speech, card: &Card) -> Turn {
 #[derive(Debug, Default)]
 pub struct Talk {
     turns: Vec<Turn>,
+    /// 第几句引用了哪些网页。
+    links: Vec<(usize, Vec<Link>)>,
 }
 
 impl Talk {
     pub fn about(speech: Speech, card: &Card) -> Self {
         Self {
             turns: vec![introduce(speech, card)],
+            links: Vec::new(),
         }
     }
 
@@ -380,6 +561,13 @@ impl Talk {
             who,
             text: text.to_owned(),
         });
+    }
+
+    /// 上一句引用的网页。
+    pub fn cite(&mut self, links: Vec<Link>) {
+        if !links.is_empty() {
+            self.links.push((self.turns.len() - 1, links));
+        }
     }
 
     /// 没得到回答的问题拿掉，返回它，好让用户再试。
@@ -401,18 +589,33 @@ impl Talk {
         [&self.turns[..first], &self.turns[from..]].concat()
     }
 
-    /// 窗口里显示的文字。
-    pub fn shown(&self, t: &Text) -> String {
-        let lines: Vec<String> = self
-            .turns
-            .iter()
-            .skip(1)
-            .map(|turn| match turn.who {
-                Who::User => format!("{}{}", t.ai_you, turn.text),
-                Who::Ai => turn.text.clone(),
-            })
-            .collect();
-        lines.join("\n\n")
+    /// 窗口里显示的文字，以及哪几段能点开网页：从哪到哪按 UTF-16 算。
+    pub fn shown(&self, t: &Text) -> (String, Vec<(usize, usize, String)>) {
+        let mut text = String::new();
+        let mut links = Vec::new();
+        let mut at = 0;
+        let mut write = |s: &str| {
+            text.push_str(s);
+            at += s.encode_utf16().count();
+            at
+        };
+        for (i, turn) in self.turns.iter().enumerate().skip(1) {
+            if i > 1 {
+                write("\n\n");
+            }
+            if turn.who == Who::User {
+                write(t.ai_you);
+            }
+            write(&turn.text);
+            let cited = self.links.iter().filter(|l| l.0 == i).flat_map(|l| &l.1);
+            for (n, link) in cited.enumerate() {
+                write(if n == 0 { "\n\n" } else { "\n" });
+                let from = write("");
+                let to = write(&format!("[{}] {} ↗", n + 1, link.title));
+                links.push((from, to, link.url.clone()));
+            }
+        }
+        (text, links)
     }
 }
 
@@ -475,7 +678,7 @@ mod tests {
         talk.add(Who::User, "再举例");
         let turns = talk.outgoing();
 
-        let r = request(Provider::Google, "m-1", "KEY", "规则", &turns);
+        let r = request(Provider::Google, "m-1", "KEY", "规则", &turns, false);
         assert!(r.url.ends_with("/v1beta/models/m-1:generateContent"));
         assert!(!r.url.contains("KEY") && !r.body.contains("KEY"));
         let v: Value = serde_json::from_str(&r.body).unwrap();
@@ -483,7 +686,7 @@ mod tests {
         assert_eq!(v["contents"][1]["role"], "model");
         assert_eq!(v["contents"][2]["parts"][0]["text"], "再举例");
 
-        let r = request(Provider::OpenAi, "m-2", "KEY", "规则", &turns);
+        let r = request(Provider::OpenAi, "m-2", "KEY", "规则", &turns, false);
         assert_eq!(r.headers, [("Authorization", "Bearer KEY".to_owned())]);
         let v: Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!((&v["model"], &v["store"]), (&json!("m-2"), &json!(false)));
@@ -509,6 +712,66 @@ mod tests {
             Err(Trouble::Other("SAFETY".to_owned()))
         );
         assert!(reply(Provider::Google, 200, "<html>").is_err());
+    }
+
+    #[test]
+    fn days_become_dates() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(951_782_400), "2000-02-29");
+        assert_eq!(date(1_798_675_200 + DAY - 1), "2026-12-31");
+        assert_eq!(date(1_798_675_200 + DAY), "2027-01-01");
+        assert_eq!(time(1_798_675_200 + 32_707), "2026-12-31T09:05:07Z");
+    }
+
+    #[test]
+    fn news_asks_for_a_search_of_the_past_month() {
+        let turns = [introduce(Speech::Ja, &card())];
+        let body = |p, search| {
+            let r = request(p, "m", "KEY", "规则", &turns, search);
+            serde_json::from_str::<Value>(&r.body).unwrap()
+        };
+        let range = &body(Provider::Google, true)["tools"][0]["google_search"]["timeRangeFilter"];
+        assert!(range["startTime"].as_str() < range["endTime"].as_str());
+        assert_eq!(
+            body(Provider::OpenAi, true)["tools"][0]["type"],
+            "web_search"
+        );
+        for p in Provider::ALL {
+            assert!(body(p, false).get("tools").is_none());
+        }
+    }
+
+    #[test]
+    fn cited_pages_are_listed_and_marked() {
+        let google = r#"{"candidates":[{"content":{"parts":[{"text":"答案"}]},"groundingMetadata":{
+            "webSearchQueries":["海 ニュース"],
+            "groundingChunks":[{"web":{"uri":"https://a/1","title":"a.jp"}},{"web":{"uri":"https://a/1","title":"a.jp"}},{"web":{"uri":"javascript:x","title":"x"}}]}}]}"#;
+        let (text, links) = cited(Provider::Google, 200, google).unwrap();
+        assert_eq!((text.as_str(), links.len()), ("答案", 2));
+        assert_eq!(links[0].url, "https://a/1");
+        assert!(
+            links[1]
+                .url
+                .starts_with("https://www.google.com/search?q=%E6%B5%B7")
+        );
+
+        // 位置按字数算，不是字节。
+        let openai = r#"{"output":[{"type":"web_search_call"},{"type":"message","content":[{"type":"output_text","text":"海は(b.jp)青(b.jp)",
+            "annotations":[{"type":"url_citation","start_index":2,"end_index":8,"url":"https://b/1","title":"B"},{"type":"url_citation","start_index":9,"end_index":15,"url":"https://b/1","title":"B"}]}]}]}"#;
+        let (text, links) = cited(Provider::OpenAi, 200, openai).unwrap();
+        assert_eq!((text.as_str(), links.len()), ("海は[1]青[1]", 1));
+
+        assert_eq!(cited(Provider::Google, 429, "{}"), Err(Trouble::Search));
+        assert_eq!(cited(Provider::OpenAi, 401, "{}"), Err(Trouble::BadKey));
+
+        let mut talk = Talk::about(Speech::Ja, &card());
+        talk.add(Who::Ai, &text);
+        talk.cite(links);
+        let (shown, spots) = talk.shown(Lang::Zh.text());
+        let units: Vec<u16> = shown.encode_utf16().collect();
+        let (from, to, url) = &spots[0];
+        assert_eq!(String::from_utf16_lossy(&units[*from..*to]), "[1] B ↗");
+        assert_eq!(url, "https://b/1");
     }
 
     /// 两家对错 token 的真实回复。
