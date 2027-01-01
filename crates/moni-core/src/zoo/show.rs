@@ -328,10 +328,11 @@ impl Show {
             // 毛线球。
             f.sheet.disc(x, y, r + 1.2, INK, a);
             f.sheet.disc(x, y, r, c, a);
-            let turn = (b.angle + self.time * 9.0) as f32;
-            for k in [0.3, 0.7] {
-                let (dx, dy) = (turn.cos() * r * k, turn.sin() * r * k);
-                f.sheet.disc(x + dx, y + dy, r * 0.22, WHITE, a * 0.8);
+            let turn = (b.angle / std::f64::consts::TAU + self.time * 1.4) as f32;
+            for (k, from) in [(0.35, 0.0), (0.72, 0.45)] {
+                let line = (r * k, (r * 0.14).max(1.0));
+                f.sheet
+                    .arc((x, y), line, (turn + from, 0.42), WHITE, a * 0.8);
             }
         } else {
             // 泡泡。

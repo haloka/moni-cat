@@ -170,7 +170,8 @@ pub struct MenuState {
 pub struct ZooState {
     pub fight: bool,
     pub board: bool,
-    pub veil: bool,
+    /// 灰层：0 关，1 淡，2 浓。
+    pub veil: u8,
     /// 发射键用单独的右 Ctrl。
     pub right_key: bool,
 }
@@ -184,7 +185,7 @@ pub enum Act {
     Records,
     RightKey(bool),
     Board(bool),
-    Veil(bool),
+    Veil(u8),
 }
 
 impl Act {
@@ -196,7 +197,7 @@ impl Act {
             Self::Fight(on) => 4 + on as usize,
             Self::RightKey(on) => 6 + on as usize,
             Self::Board(on) => 8 + on as usize,
-            Self::Veil(on) => 10 + on as usize,
+            Self::Veil(level) => 10 + level as usize,
         }
     }
 
@@ -209,7 +210,7 @@ impl Act {
             4 | 5 => Self::Fight(on),
             6 | 7 => Self::RightKey(on),
             8 | 9 => Self::Board(on),
-            10 | 11 => Self::Veil(on),
+            10..=12 => Self::Veil((code - 10) as u8),
             _ => return None,
         })
     }
@@ -417,8 +418,8 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
         let board = board.map(|(on, label)| (act(Act::Board(on)), label, zoo.board == on));
         pills(&mut out, &mut y, &board);
         header(&mut out, &mut y, t.zoo.veil);
-        let veil = [(true, t.on), (false, t.off)];
-        let veil = veil.map(|(on, label)| (act(Act::Veil(on)), label, zoo.veil == on));
+        let veil = [(0, t.off), (1, t.zoo.veils[0]), (2, t.zoo.veils[1])];
+        let veil = veil.map(|(level, label)| (act(Act::Veil(level)), label, zoo.veil == level));
         pills(&mut out, &mut y, &veil);
     } else {
         row(
@@ -1390,7 +1391,7 @@ mod tests {
         zoo: Some(ZooState {
             fight: false,
             board: true,
-            veil: true,
+            veil: 1,
             right_key: false,
         }),
     };
@@ -1457,8 +1458,8 @@ mod tests {
                 + Pace::ALL.len()
                 + Deck::ALL.len()
                 + 2
-                // 动物园：四对开关，开一局，房间和战绩。
-                + 10
+                // 动物园：三对开关，三档灰层，开一局，房间和战绩。
+                + 11
         );
         for item in &layout.items {
             let r = item.rect_dip;

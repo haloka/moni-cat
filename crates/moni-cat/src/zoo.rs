@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use windows::Win32::Foundation::{HINSTANCE, HWND};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_RCONTROL};
 
-use crate::arena::Arena;
+use crate::arena::{Arena, VEIL_ALPHA};
 use crate::menu::{Act, ZooState};
 use crate::panel::{Do, Event as Press};
 use crate::web::{fetch, forget_secret, save_secret, saved_secret};
@@ -46,6 +46,12 @@ pub struct Options {
     pub join: Option<(String, String)>,
     /// 自己的猫由电脑带着打。
     pub auto: bool,
+    /// 一打开就应战，键盘鼠标照常由人操作。
+    pub fight: bool,
+    /// 什么窗口都不显示，只在后台陪着测。
+    pub quiet: bool,
+    /// 房间里有别人应战就自动开局，一局接一局。
+    pub start: bool,
     /// 每秒把对局记一行到这个文件。
     pub log: Option<PathBuf>,
     /// 投屏和截图里也看得到。
@@ -79,6 +85,9 @@ impl Options {
                 "--zoo-name" => name = Some(value()?),
                 "--zoo-log" => o.log = Some(value()?.into()),
                 "--zoo-auto" => o.auto = true,
+                "--zoo-fight" => o.fight = true,
+                "--zoo-quiet" => o.quiet = true,
+                "--zoo-start" => o.start = true,
                 "--zoo-visible" => o.visible = true,
                 _ => rest.push(arg),
             }
@@ -174,7 +183,8 @@ impl Secret {
 struct Settings {
     name: String,
     board: bool,
-    veil: bool,
+    /// 灰层：0 关，1 淡，2 浓。
+    veil: u8,
     right_key: bool,
 }
 
@@ -191,7 +201,7 @@ impl Settings {
         Self {
             name: v["name"].as_str().unwrap_or_default().to_owned(),
             board: v["board"].as_bool().unwrap_or(true),
-            veil: v["veil"].as_bool().unwrap_or(true),
+            veil: v["veil"].as_u64().map_or(1, |n| n.min(2) as u8),
             right_key: v["right_key"].as_bool().unwrap_or(false),
         }
     }
@@ -379,7 +389,7 @@ impl Zoo {
         {
             self.enter(keys, ticket, None, monitors);
         }
-        self.fight = options().auto;
+        self.fight = options().auto || options().fight;
     }
 
     pub fn menu(&self) -> Option<ZooState> {
@@ -427,7 +437,7 @@ impl Zoo {
             }
             Act::RightKey(on) => self.settings.right_key = on,
             Act::Board(on) => self.settings.board = on,
-            Act::Veil(on) => self.settings.veil = on,
+            Act::Veil(level) => self.settings.veil = level,
         }
         self.settings.save();
     }
@@ -680,6 +690,9 @@ impl Zoo {
         if let Some(why) = out {
             self.gone();
             let (note, name) = (explain(why, text()), self.settings.name.clone());
+            if options().quiet {
+                return;
+            }
             if let (Some(w), Some(m)) = (self.window(), monitor) {
                 w.close();
                 w.open_join(m, "", &name, note);
@@ -693,6 +706,9 @@ impl Zoo {
         self.joined(monitors);
         self.news(here);
         self.windows();
+        if options().start && self.room.as_ref().is_some_and(Room::is_ready) {
+            self.start(COUNTDOWN_MS);
+        }
         let right_key = self.settings.right_key;
         let fire = if self.testing || self.bot.is_some() || !self.is_fighting() {
             self.trigger = Trigger::default();
@@ -756,7 +772,8 @@ impl Zoo {
             room.log(file);
         }
 
-        if a.hidden {
+        if a.hidden || options().quiet {
+            room.game.seen.clear();
             arena.hide();
         } else {
             let veil = self.settings.veil;
@@ -819,6 +836,12 @@ impl Zoo {
 }
 
 impl Room {
+    /// 有人应战，又没在对局：可以自动开局了。
+    fn is_ready(&self) -> bool {
+        let fights = self.game.peers.values().any(|p| p.fights());
+        self.game.phase == Phase::Free && self.game.now > 5.0 && fights
+    }
+
     fn take_roster(&mut self, r: Arc<Roster>) {
         let me = self.session.ticket.no;
         self.game.set_rules(r.rules);
@@ -917,11 +940,14 @@ impl Room {
         &mut self,
         arena: &mut Arena,
         a: &Around,
-        (fade, veil, board): (f32, bool, bool),
+        (fade, veil, board): (f32, u8, bool),
     ) -> Result<(), String> {
         let fight = self.game.me.fight;
-        let on = self.game.clock().is_some() && fight && veil;
-        arena.show_veil(on.then_some((self.monitor, fade)));
+        let on = self.game.clock().is_some() && fight;
+        let alpha = veil
+            .checked_sub(1)
+            .map(|i| VEIL_ALPHA[usize::from(i.min(1))]);
+        arena.show_veil(alpha.filter(|_| on).map(|a| (self.monitor, a * fade)));
         let Some(dt) = arena.due() else {
             return Ok(());
         };
@@ -979,7 +1005,7 @@ impl Room {
             .collect();
         let line = json!({
             "at": now(), "me": g.me.no, "hp": g.me.hp.round(), "ko": g.me.count.ko,
-            "out": g.me.count.out, "fight": g.me.fight, "phase": phase, "bullets": g.bullets.len(),
+            "out": g.me.count.out, "fight": g.me.fight, "phase": phase, "bullets": g.bullets.len(), "mp": g.me.mp.round(),
             "linked": self.linked, "hub": self.hub_ok, "level": self.level,
             "xp": self.xp.map(level_of).map(|l| l.1), "peers": peers,
         });

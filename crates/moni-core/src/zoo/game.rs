@@ -359,6 +359,7 @@ impl Game {
         self.slips.clear();
         self.fought.clear();
         self.refresh();
+        self.me.count = Count::default();
         for p in self.peers.values_mut() {
             p.count = Count::default();
             p.budget = MAX_MP;
@@ -376,7 +377,6 @@ impl Game {
         let m = &mut self.me;
         (m.hp, m.mp, m.out, m.safe, m.stun, m.held) = (hp, MAX_MP, 0.0, 0.0, 0.0, None);
         m.from.clear();
-        m.count = Count::default();
         self.bullets.clear();
         self.fish.clear();
         self.eaten.clear();

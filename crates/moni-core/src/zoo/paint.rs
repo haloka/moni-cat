@@ -94,11 +94,24 @@ impl Sheet<'_> {
     }
 
     /// 一段圆环，从正上方顺时针走 `part`（0～1）。
-    pub fn ring(&mut self, (x, y): (f32, f32), r: f32, wide: f32, part: f32, c: Rgb, a: f32) {
+    pub fn ring(&mut self, at: (f32, f32), r: f32, wide: f32, part: f32, c: Rgb, a: f32) {
+        self.arc(at, (r, wide), (0.0, part), c, a);
+    }
+
+    /// 从 `from`（一圈的几成）开始，走 `part` 的圆弧。
+    pub fn arc(
+        &mut self,
+        (x, y): (f32, f32),
+        (r, wide): (f32, f32),
+        (from, part): (f32, f32),
+        c: Rgb,
+        a: f32,
+    ) {
+        const TAU: f32 = std::f32::consts::TAU;
         let e = r + wide;
         self.fill([x - e, y - e, x + e, y + e], c, a, |px, py| {
-            let turn = (px - x).atan2(y - py).rem_euclid(std::f32::consts::TAU);
-            if turn > part * std::f32::consts::TAU {
+            let turn = (px - x).atan2(y - py) / TAU;
+            if (turn - from).rem_euclid(1.0) > part {
                 return 1.0;
             }
             ((px - x).hypot(py - y) - r).abs() - wide / 2.0

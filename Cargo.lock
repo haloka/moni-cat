@@ -454,6 +454,7 @@ version = "0.1.0"
 dependencies = [
  "moni-core",
  "moni-net",
+ "png",
  "serde_json",
  "windows",
 ]

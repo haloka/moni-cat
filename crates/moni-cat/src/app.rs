@@ -285,7 +285,8 @@ impl App {
         };
 
         let busy = self.menu.is_visible() || self.is_held();
-        self.study_on(dt, input.left_down, busy);
+        // 打着的时候不跳出单词卡。
+        self.study_on(dt, input.left_down, busy || self.zoo.is_fighting());
 
         let before = self.follower.center;
         let active = self.is_held();
@@ -690,7 +691,7 @@ impl App {
             return;
         }
         self.origin = origin;
-        if !self.shown {
+        if !self.shown && !options().quiet {
             let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
             self.shown = true;
         }

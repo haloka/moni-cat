@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moni_core::zoo::No;
 use moni_core::zoo::level::Slip;
@@ -113,6 +113,7 @@ impl Session {
             stop: Arc::clone(&stop),
             orders: orders.clone(),
             news: say.clone(),
+            mail: mail.clone(),
             port,
             local,
         };
@@ -222,6 +223,7 @@ struct Sync {
     stop: Arc<AtomicBool>,
     orders: UnboundedSender<Order>,
     news: Sender<News>,
+    mail: Sender<Mail>,
     port: u16,
     local: bool,
 }
@@ -234,6 +236,7 @@ impl Sync {
             let skin = self.skin.load(Relaxed);
             // 刚断过线先问一次就回，马上知道通没通。
             let wait = if fails > 0 { 0 } else { WAIT_SEC };
+            let asked = Instant::now();
             let got = self.hub.sync(&self.token, have, &addrs, skin, wait);
             if self.stop.load(Relaxed) {
                 return;
@@ -242,11 +245,19 @@ impl Sync {
             if ok != told.unwrap_or(!ok) {
                 told = Some(ok);
                 let _ = self.news.send(News::Hub(ok));
+                if ok {
+                    // 断线时攒下的战绩马上交。
+                    let _ = self.mail.send(Mail::Slips);
+                }
             }
             match got {
                 Ok(found) => {
                     fails = 0;
                     let Some(roster) = found.map(Arc::new) else {
+                        // 服务器要重启时会提前回，别马上又去问。
+                        if asked.elapsed() < Duration::from_secs(1) {
+                            std::thread::sleep(Duration::from_millis(1500));
+                        }
                         continue;
                     };
                     have = roster.seq;
@@ -260,7 +271,7 @@ impl Sync {
                 Err(_) => {
                     // 连不上服务器：已经连上的人照常玩。
                     fails += 1;
-                    let wait = Duration::from_secs((1 << fails.min(5)).min(30));
+                    let wait = Duration::from_secs((1 << fails.min(5)).min(15));
                     std::thread::sleep(wait);
                 }
             }

@@ -66,6 +66,8 @@ pub enum Why {
     /// token 不认了，要重新加入。
     Forgotten,
     BadName,
+    /// 这台电脑的时间差得太多。
+    Clock,
     Busy,
     Network,
     /// 签名不对，或者看不懂：多半是版本太旧。
@@ -87,6 +89,7 @@ fn why(status: u16, body: &[u8]) -> Why {
         "room_closed" => Why::Closed,
         "bad_token" => Why::Forgotten,
         "bad_name" => Why::BadName,
+        "bad_clock" => Why::Clock,
         "rate_limited" => Why::Busy,
         _ if status == 429 => Why::Busy,
         _ if status >= 500 => Why::Network,

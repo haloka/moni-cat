@@ -33,6 +33,26 @@
 
 `engine.js` 是样机的规则，数值从这里来。`results-golden.js` 生成 `results.json`，改了经验的算法就重新生成，两个仓库一起换。
 
+## 一个人怎么试
+
+在一台电脑上开几份，都连本机的 imehub（怎么起见 buildplay 仓库的 `docs/zoo-protocol.md`）。下面这些开关平时用不到：
+
+| 开关 | 作用 |
+|---|---|
+| `--zoo-profile 名字` | 多开：钥匙、设置和数据各用各的 |
+| `--zoo-hub 地址 --zoo-key 公钥` | 连本机的 imehub，只收 `http://127.0.0.1:端口`；电脑之间也只走本机 |
+| `--zoo-code 房间码 --zoo-name 名字` | 一打开就加入 |
+| `--zoo-auto` | 自己的猫由电脑带着打 |
+| `--zoo-fight` | 一打开就应战，由人操作 |
+| `--zoo-quiet` | 不显示任何窗口，只在后台陪着测；一台电脑上同时显示几份会有重影 |
+| `--zoo-start` | 有人应战就自动开局 |
+| `--zoo-log 文件` | 每秒把对局记一行，几份可以对着看 |
+| `--zoo-visible` | 投屏和截图里也看得到 |
+
+陪练（不开窗口）：`cargo run --release -p moni-net --example bots -- http://127.0.0.1:18223 <公钥> <房间码> 7 120`。
+
+改了画面，用 `ZOO_PICTURE=<文件夹> cargo test -p moni-cat picture -- --ignored` 离屏画几张来看。
+
 ## 不做的
 
 - 不装键盘钩子，不读按了哪个键。只有按住发射键时，看一眼有没有别的键也按着：有就当作快捷键，不发射。

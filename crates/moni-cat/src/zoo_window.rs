@@ -209,6 +209,7 @@ pub fn explain(why: Why, t: &Text) -> &'static str {
         Why::Kicked | Why::Forgotten => z.kicked,
         Why::Closed => z.closed,
         Why::BadName => z.bad_name,
+        Why::Clock => z.clock,
         Why::Busy => z.busy,
         Why::Network => z.network,
         Why::Strange => z.update,

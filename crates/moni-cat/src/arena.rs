@@ -27,9 +27,10 @@ use moni_core::zoo::paint::{Letters, Mask, Sheet, merge};
 use moni_core::zoo::show::Frames;
 
 const VEIL_CLASS: PCWSTR = w!("MoniCat.Veil.v1");
-/// 浅灰，半透明。深灰会让小黑猫看不清。
-const VEIL: COLORREF = COLORREF(0x00DE_D9D9);
-const VEIL_ALPHA: f32 = 128.0;
+/// 中性灰：白窗口压暗一点，黑窗口提亮一点。太白会刺眼，太黑又看不清小黑猫。
+const VEIL: COLORREF = COLORREF(0x00A2_9E9E);
+/// 淡、浓两档的不透明度（0～255）。
+pub const VEIL_ALPHA: [f32; 2] = [50.0, 102.0];
 /// 一秒最多画这么多次，高刷新率的屏幕上不多费。
 const FRAME: Duration = Duration::from_millis(14);
 const BOARD_EVERY: Duration = Duration::from_millis(120);
@@ -364,7 +365,7 @@ impl Arena {
 
     /// 灰层只在对局时有；画一次就不用再管。
     pub fn show_veil(&mut self, want: Option<(Monitor, f32)>) {
-        let want = want.map(|(m, fade)| (m.bounds, (VEIL_ALPHA * fade).round() as u8));
+        let want = want.map(|(m, alpha)| (m.bounds, alpha.round() as u8));
         let want = want.filter(|(_, alpha)| *alpha > 0);
         if want == self.veil_at {
             return;
@@ -470,7 +471,7 @@ mod tests {
                 let (w, h) = (f.sheet.width as f32, f.sheet.height as f32);
                 f.sheet.round([0.0, 0.0, w, h], 0.0, [128; 3], 0.005);
             };
-            a.show_veil(Some((screen, 0.01)));
+            a.show_veil(Some((screen, 1.0)));
             a.stage(screen, 1.0, cover).unwrap();
             a.board(screen, (230, 200), (0, 0), 1.0, cover).unwrap();
             a.restack(a.stage.hwnd);
@@ -491,6 +492,33 @@ mod tests {
         }
     }
 
+    /// 东西挪走以后，原来的地方要干干净净，不留影子。
+    #[test]
+    fn nothing_is_left_behind_when_things_move() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        // SAFETY: 只取自己的模块。
+        let module = unsafe { GetModuleHandleW(None) }.unwrap();
+        let mut moving = Glass::create(HINSTANCE(module.0), true).unwrap();
+        let mut still = Glass::create(HINSTANCE(module.0), true).unwrap();
+        // 放在屏幕外面，不打扰人。
+        let area = RectI32::new(-9000, -9000, -8400, -8600);
+        let scene = |step: i32| {
+            move |s: &mut Sheet| {
+                for i in 0..9 {
+                    let (x, y) = ((i * 67 + step * 13) % 640, (i * 41 + step * 7) % 430);
+                    s.disc(x as f32, y as f32, 18.0, [200, 40, 90], 0.8);
+                    s.star(y as f32, x as f32, 15.0, step as f32, [250, 210, 60], 1.0);
+                }
+            }
+        };
+        for step in 0..60 {
+            moving.draw(area, 1.0, scene(step)).unwrap();
+            still.hide();
+            still.draw(area, 1.0, scene(step)).unwrap();
+            assert!(moving.surface.pixels() == still.surface.pixels(), "{step}");
+        }
+    }
+
     #[test]
     fn words_are_drawn_with_smooth_edges() {
         let mut ink = Ink::new().unwrap();
@@ -501,5 +529,169 @@ mod tests {
         assert!(Rc::ptr_eq(&m, &ink.mask("阿明 Mika 12", 26)));
         let other = ink.mask("阿明 Mika 12", 13);
         assert!(other.width < m.width);
+    }
+
+    /// 把一场对局离屏画成图片，改画面时用来看：
+    /// `ZOO_PICTURE=<文件夹> cargo test -p moni-cat picture -- --ignored`。
+    #[test]
+    #[ignore = "只在看画面时用"]
+    fn picture() {
+        use moni_core::brain::{Dir, Frame};
+        use moni_core::text::{Lang, set_lang};
+        use moni_core::zoo::game::{Fire, Game, Input, Phase};
+        use moni_core::zoo::level::{Down, Slip, With, results};
+        use moni_core::zoo::rules::{Rules, Shot};
+        use moni_core::zoo::show::{People, Person, Show};
+        use moni_core::zoo::view::View;
+        use moni_core::zoo::wire::{Event, Flags, State};
+
+        set_lang(Lang::Zh);
+        let dir = std::path::PathBuf::from(std::env::var_os("ZOO_PICTURE").unwrap());
+        let (w, h) = (1600, 900);
+        let mut ink = Ink::new().unwrap();
+        let people: People = [
+            (2, "阿明", 12),
+            (3, "Mika", 7),
+            (4, "田中", 3),
+            (5, "小美", 30),
+        ]
+        .map(|(no, name, level)| {
+            let name = name.to_owned();
+            (no, Person { name, level })
+        })
+        .into();
+        for (file, fight, dpi) in [
+            ("fight", true, 1.0),
+            ("calm", false, 1.0),
+            ("over", true, 1.5),
+        ] {
+            let mut g = Game::new(1, 0, Rules::default(), (620.0, 520.0));
+            let mut out = Vec::new();
+            let input = Input {
+                fight,
+                cursor: (1100.0, 300.0),
+                ..Input::default()
+            };
+            g.start([1; 16], 0, 5, 1, 0);
+            let foe = |skin, x, y, frame: Frame, hp, flags| State {
+                skin,
+                x,
+                y,
+                hp,
+                frame: frame.index() as u16,
+                flags: Flags(Flags::FIGHT | flags),
+                ..State::default()
+            };
+            for (i, s) in [
+                foe(0, 900.0, 300.0, Frame::Hunt(2), 64, 0),
+                foe(1, 1180.0, 520.0, Frame::PatSide(1), 91, Flags::LEFT),
+                foe(2, 300.0, 300.0, Frame::Trip(3), 0, Flags::OUT),
+                foe(3, 760.0, 720.0, Frame::Run(Dir::Side, 2), 33, Flags::CHARGE),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                g.state_from(i as u32 + 2, s);
+            }
+            g.crown = 2;
+            g.step(0.02, &input, &mut out);
+            let shot = |x, y, shot, aim| Event::Shot {
+                cast: 1,
+                shot,
+                x,
+                y,
+                aim,
+            };
+            g.event_from(3, shot(1180.0, 520.0, Shot::Fan, 3.0));
+            g.event_from(2, shot(900.0, 300.0, Shot::Ring, 0.0));
+            let press = Input {
+                fire: Fire::Press,
+                ..input
+            };
+            g.step(0.02, &press, &mut out);
+            for _ in 0..24 {
+                for no in 2..6 {
+                    let mut s = g.peers[&no].state;
+                    s.seq += 1;
+                    g.state_from(no, s);
+                }
+                g.step(1.0 / 60.0, &input, &mut out);
+            }
+            g.fish = vec![(0, (480.0, 640.0))];
+            if file == "over" {
+                let down = |by, at| Down {
+                    by,
+                    with: With::Shot,
+                    at,
+                    help: vec![3],
+                };
+                let slip = |no, downs, hurt| Slip { no, downs, hurt };
+                let slips = [
+                    slip(1, vec![down(2, 9.0)], vec![(2, 40, 60)]),
+                    slip(2, vec![down(1, 20.0), down(1, 50.0)], vec![(1, 120, 80)]),
+                    slip(3, vec![down(1, 70.0)], vec![(1, 30, 70), (5, 9, 0)]),
+                    slip(5, vec![], vec![(3, 0, 12)]),
+                ];
+                g.phase = Phase::Over(99.0, results(&slips, 2));
+            }
+            let mut view = View::fit(RectI32::new(0, 0, w, h));
+            while view.turn(0.05, fight) {}
+            // 左半边深色窗口，右半边浅色窗口，都蒙上灰层。
+            let mut px: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    let c: u16 = if i % w < w / 2 { 30 } else { 250 };
+                    let c = if fight {
+                        ((c + 218) / 2) as u8
+                    } else {
+                        c as u8
+                    };
+                    [c, c, c, 255]
+                })
+                .collect();
+            let (mut show, mut touched) = (Show::default(), Vec::new());
+            let mut f = Frames {
+                sheet: &mut Sheet {
+                    width: w,
+                    height: h,
+                    px: &mut px,
+                    fade: 1.0,
+                    touched: &mut touched,
+                },
+                origin: (0, 0),
+                dpi,
+                letters: &mut ink,
+            };
+            show.draw(0.03, &mut g, view, &people, &mut f);
+            Show::card(&g, &people, Some(620), &mut f);
+            save(&dir.join(format!("{file}.png")), w, h, &px);
+            let (bw, bh) = Show::board_size(&g, dpi);
+            let (mut px, mut touched) = (vec![255u8; (bw * bh * 4) as usize], Vec::new());
+            let mut f = Frames {
+                sheet: &mut Sheet {
+                    width: bw,
+                    height: bh,
+                    px: &mut px,
+                    fade: 1.0,
+                    touched: &mut touched,
+                },
+                origin: (0, 0),
+                dpi,
+                letters: &mut ink,
+            };
+            Show::board(&g, &people, 9, &mut f);
+            save(&dir.join(format!("{file}-board.png")), bw, bh, &px);
+        }
+    }
+
+    fn save(file: &std::path::Path, w: i32, h: i32, bgra: &[u8]) {
+        let rgba: Vec<u8> = bgra
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], 255])
+            .collect();
+        let out = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
+        let mut e = png::Encoder::new(out, w as u32, h as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(&rgba).unwrap();
     }
 }
