@@ -96,6 +96,9 @@ pub enum Do {
     Page,
     Test,
     Forget,
+    /// 去下载新版本；以后再说。
+    Download,
+    Later,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -5,7 +5,9 @@ use std::time::Instant;
 use objc2_app_kit::{NSApplication, NSWindow};
 use objc2_core_foundation::CGPoint;
 
+use moni_core::cards::Pace;
 use moni_core::follow::START_GAP_DIP;
+use moni_core::update::{Notice, Version};
 use moni_core::vitals::Reading;
 
 use super::face::Hand;
@@ -29,9 +31,12 @@ enum Step {
     Catch,
     /// 按住 Control 把猫拖开再松手。
     Drag,
-    /// 抽一张单词卡，保存，再翻单词本。
+    /// 念单词和例句。
     Voice,
+    /// 抽一张单词卡，保存，再翻单词本。
     Card,
+    /// 提醒有新版本，再关上。
+    Notice,
 }
 
 pub struct SelfTest {
@@ -78,6 +83,7 @@ impl SelfTest {
         steps.push(("按住 Control 拖动".to_owned(), Step::Drag));
         steps.push(("念单词和例句".to_owned(), Step::Voice));
         steps.push(("抽单词卡并保存".to_owned(), Step::Card));
+        steps.push(("提醒有新版本".to_owned(), Step::Notice));
         Self {
             steps,
             index: 0,
@@ -107,7 +113,7 @@ impl SelfTest {
                 cursor,
                 ..Default::default()
             },
-            Step::PassThrough | Step::Voice | Step::Card => Input {
+            Step::PassThrough | Step::Voice | Step::Card | Step::Notice => Input {
                 cursor: cat,
                 ..Default::default()
             },
@@ -148,13 +154,17 @@ impl SelfTest {
                     (there, format!("离光标 {gap:.0} 点，每秒 {fps:.0} 帧"))
                 })
             }
-            Step::PassThrough | Step::Catch => (t > 0.6).then(|| {
-                let caught = window_at(app, cat) == app.cat.number();
+            // 系统换“点不点得穿”要一点时间，电脑忙的时候更久；换好了才看，太久就算没过。
+            Step::PassThrough | Step::Catch => {
+                let under = window_at(app, cat);
+                let caught = under == app.cat.number();
                 let want = matches!(self.steps[self.index].1, Step::Catch);
-                let through = app.cat.is_click_through();
-                let who = if caught { "猫" } else { "下面的窗口" };
-                (caught == want && through != want, format!("点击落在{who}"))
-            }),
+                let passed = caught == want && app.cat.is_click_through() != want;
+                (t > 0.6 && passed || t > 5.0).then(|| {
+                    let who = if caught { "猫" } else { "下面的窗口" };
+                    (passed, format!("点击落在{who}（窗口 {under}），{t:.1} 秒"))
+                })
+            }
             Step::Drag => (t > DRAG_HOLD + DRAG_SEC + 0.5).then(|| {
                 let moved = (cat.0 - start.0, cat.1 - start.1);
                 let off = (moved.0 - DRAG_BY.0).abs().max((moved.1 - DRAG_BY.1).abs());
@@ -225,6 +235,11 @@ impl SelfTest {
                     app.learn(Action::Book);
                     let kept = word(app);
                     app.card.close();
+                    // 跳出来复习的那张，答完就收起来。
+                    app.learn(Action::Review(Pace::Minutes5));
+                    let shown = app.card.is_open() && word(app) == drawn;
+                    app.answer(true);
+                    let reviewed = shown && !app.card.is_open();
                     if let Some(dir) = app.study.take().map(|s| s.folder().to_owned()) {
                         let _ = std::fs::remove_dir_all(dir);
                     }
@@ -233,16 +248,31 @@ impl SelfTest {
                             && clicked
                             && roomy
                             && slid
+                            && reviewed
                             && drawn.is_some()
                             && next != drawn
                             && kept == drawn,
                         format!(
-                            "圈选{}，按钮{}，滑的范围{}，抽到 {drawn:?}，下一张 {next:?}，单词本里是 {kept:?}",
+                            "圈选{}，按钮{}，滑的范围{}，抽到 {drawn:?}，下一张 {next:?}，单词本里是 {kept:?}，复习完{}",
                             if picked { "能存" } else { "没存上" },
                             if clicked { "点得到" } else { "点不到" },
                             if roomy { "是整张" } else { "有缺口" },
+                            if reviewed { "会收起来" } else { "没收起来" },
                         ),
                     )
+                })
+            }
+            Step::Notice => {
+                if self.ticks == 1
+                    && let (Some(new), Some(old)) =
+                        (Version::parse("v9.9.9"), Version::parse("v1.0.0"))
+                {
+                    app.tell(Notice::Newer(new, old));
+                }
+                (t > 1.0).then(|| {
+                    let open = app.notice.is_open() && app.notice.fits();
+                    app.notice.close();
+                    (open && !app.notice.is_open(), "跳出来又关上".to_owned())
                 })
             }
         };

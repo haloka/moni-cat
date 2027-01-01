@@ -72,15 +72,17 @@ pub enum MenuAction {
     Draw,
     /// 翻自己的单词本。
     Book,
-    /// 把剪贴板里的单词放进单词本。
-    Feed,
-    /// 多久跳出一张卡。
+    /// 多久跳出一个新单词。
     Pace(Pace),
+    /// 多久复习一个单词本里的。
+    Review(Pace),
     /// 换词库，并抽一张。
     Deck(Deck),
     AiSettings,
     /// 去系统设置下载声音。
     Voices,
+    /// 看看有没有新版本。
+    Update,
     Scoot,
     Show,
     /// 演一个才艺，每次换下一个。
@@ -99,9 +101,9 @@ impl MenuAction {
             Self::Trick => 5,
             Self::Draw => 6,
             Self::Book => 7,
-            Self::Feed => 8,
             Self::AiSettings => 9,
             Self::Voices => 10,
+            Self::Update => 11,
             Self::Follow(on) => 0x1_0000 + on as usize,
             Self::Size(v) => 0x2_0000 + v as usize,
             Self::Speed(v) => 0x3_0000 + v as usize,
@@ -111,6 +113,7 @@ impl MenuAction {
             Self::Skin(s) => 0x7_0000 + s.to_code() as usize,
             Self::Deck(deck) => 0x8_0000 + index(&Deck::ALL, deck),
             Self::Pace(pace) => 0x9_0000 + index(&Pace::ALL, pace),
+            Self::Review(pace) => 0xA_0000 + index(&Pace::REVIEW, pace),
         }
     }
 
@@ -124,9 +127,9 @@ impl MenuAction {
             (0, 5) => Some(Self::Trick),
             (0, 6) => Some(Self::Draw),
             (0, 7) => Some(Self::Book),
-            (0, 8) => Some(Self::Feed),
             (0, 9) => Some(Self::AiSettings),
             (0, 10) => Some(Self::Voices),
+            (0, 11) => Some(Self::Update),
             (1, 0 | 1) => Some(Self::Follow(low == 1)),
             (2, _) => Some(Self::Size(low)),
             (3, _) => Some(Self::Speed(low)),
@@ -136,6 +139,7 @@ impl MenuAction {
             (7, code) => Skin::from_code(code).map(Self::Skin),
             (8, i) => Deck::ALL.get(i as usize).copied().map(Self::Deck),
             (9, i) => Pace::ALL.get(i as usize).copied().map(Self::Pace),
+            (10, i) => Pace::REVIEW.get(i as usize).copied().map(Self::Review),
             _ => None,
         }
     }
@@ -156,6 +160,7 @@ pub struct MenuState {
     pub lang: Lang,
     pub deck: Deck,
     pub pace: Pace,
+    pub review: Pace,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -297,11 +302,17 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
     y = 8;
     row(&mut out, &mut y, MenuAction::Draw, t.draw_card, plain);
     row(&mut out, &mut y, MenuAction::Book, t.word_book, plain);
-    row(&mut out, &mut y, MenuAction::Feed, t.feed_word, plain);
     divider(&mut out, &mut y);
     header(&mut out, &mut y, t.pace);
     let paces: Vec<_> = std::iter::zip(t.paces, Pace::ALL)
         .map(|(label, p)| (MenuAction::Pace(p), label, state.pace == p))
+        .collect();
+    for pair in paces.chunks(2) {
+        pills(&mut out, &mut y, pair);
+    }
+    header(&mut out, &mut y, t.review);
+    let paces: Vec<_> = std::iter::zip(t.review_paces(), Pace::REVIEW)
+        .map(|(label, p)| (MenuAction::Review(p), *label, state.review == p))
         .collect();
     for pair in paces.chunks(2) {
         pills(&mut out, &mut y, pair);
@@ -322,6 +333,8 @@ pub fn build_menu_layout(state: &MenuState, t: &Text) -> MenuLayout {
         plain,
     );
     row(&mut out, &mut y, MenuAction::Voices, t.better_voice, plain);
+    divider(&mut out, &mut y);
+    row(&mut out, &mut y, MenuAction::Update, t.update_check, plain);
     let right_height = y;
     column.set(left.0);
     y = left.1;
@@ -900,6 +913,7 @@ impl ContextMenuPopup {
                 lang: text::lang(),
                 deck: Deck::default(),
                 pace: Pace::default(),
+                review: Pace::default(),
             },
             text::text(),
         );
@@ -1292,6 +1306,7 @@ mod tests {
         lang: Lang::Zh,
         deck: Deck::JaN3,
         pace: Pace::Focus,
+        review: Pace::Minutes10,
     };
 
     /// 真的用系统字体量一遍，三种语言在常见缩放下都放得下，不会被切掉。
@@ -1352,10 +1367,11 @@ mod tests {
                 + 4
                 + Lang::ALL.len()
                 + 5
-                + 3
-                + Pace::ALL.len()
-                + Deck::ALL.len()
                 + 2
+                + Pace::ALL.len()
+                + Pace::REVIEW.len()
+                + Deck::ALL.len()
+                + 3
         );
         for item in &layout.items {
             let r = item.rect_dip;
@@ -1380,7 +1396,7 @@ mod tests {
                 )
             })
             .count();
-        assert_eq!(selected, 9);
+        assert_eq!(selected, 10);
         // 常见的小屏幕也放得下。
         assert!(layout.height_dip <= 720, "{}", layout.height_dip);
     }

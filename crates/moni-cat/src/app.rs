@@ -43,6 +43,7 @@ use crate::layered::LayeredSurface;
 use crate::learn::Desk;
 use crate::menu::{ContextMenuPopup, MenuAction, MenuState, SIZES, SPEEDS};
 use crate::mouse;
+use crate::notice::NoticeWindow;
 use crate::panel::Do;
 use crate::selftest::{SelfTest, Suite};
 use crate::trail::Trail;
@@ -56,17 +57,17 @@ use moni_core::follow::{Follower, Monitor, clamp_to_desktop, monitor_at};
 use moni_core::geometry::{RectI32, scale_dip};
 use moni_core::manners::{Manners, Signs};
 use moni_core::play::{Move, Play, Scene, Touch};
+use moni_core::prefs::Prefs;
 use moni_core::skin::Skin;
 use moni_core::sprite::{Canvas, Pose};
 use moni_core::stage::{Shot, Stage};
 use moni_core::system::Reader;
 use moni_core::text::{self, text};
+use moni_core::update::Updates;
 use moni_core::vitals::{Reading, Relief, Vitals};
 
 const CLASS_NAME: PCWSTR = w!("MoniCat.Window.v1");
 const MUTEX_NAME: PCWSTR = w!("Local\\MoniCat.Window.v1");
-const DEFAULT_SIZE: u32 = 80;
-const DEFAULT_SPEED: u32 = 900;
 
 const IDLE_WAIT_MS: u32 = 33;
 /// 光标在猫附近时要更快发现 Ctrl，免得点下去还没切过来。
@@ -117,6 +118,7 @@ pub struct App {
     pub play: Play,
     play_on: bool,
     mood_on: bool,
+    prefs: Prefs,
     system: Reader,
     pub reading: Reading,
     /// 自检时真实读到的数值。
@@ -137,6 +139,8 @@ pub struct App {
     pub quit: bool,
     /// 单词卡。
     pub desk: Desk,
+    pub updates: Updates,
+    pub notice: NoticeWindow,
     /// 单词卡的自检。
     card_test: Option<CardTest>,
     pub self_test: Option<SelfTest>,
@@ -161,27 +165,38 @@ impl App {
         instance: HINSTANCE,
         self_test: Option<Suite>,
         skin: Skin,
+        prefs: Prefs,
     ) -> Result<Self, String> {
+        // 菜单里没有的大小和速度不要。
+        let preset = Prefs::default();
+        let size = if SIZES.iter().any(|s| s.0 == prefs.size) {
+            prefs.size
+        } else {
+            preset.size
+        };
+        let speed = if SPEEDS.contains(&prefs.speed) {
+            prefs.speed
+        } else {
+            preset.speed
+        };
         let monitors = list_monitors();
-        let start = perch(&monitors, DEFAULT_SIZE);
+        let start = perch(&monitors, size);
         let tray = TrayIcon::install(hwnd, skin).ok();
         let now = Instant::now();
+        let desk = Desk::new(self_test.is_some())?;
         Ok(Self {
             hwnd,
-            follower: Follower::new(
-                start,
-                f64::from(DEFAULT_SIZE),
-                f64::from(DEFAULT_SPEED),
-                &monitors,
-            ),
-            desk: Desk::new(self_test.is_some())?,
+            follower: Follower::new(start, f64::from(size), f64::from(speed), &monitors),
+            updates: desk.updates(),
+            desk,
+            notice: NoticeWindow::create()?,
             card_test: (self_test == Some(Suite::Cards)).then(CardTest::default),
             self_test: self_test.map(|suite| SelfTest::new(suite, &monitors)),
             monitors,
             // 自检要它追着光标跑。
-            follow_on: self_test.is_some(),
+            follow_on: prefs.follow || self_test.is_some(),
             skin,
-            speed: DEFAULT_SPEED,
+            speed,
             gesture: Gesture::None,
             canvas: Canvas::default(),
             surface: LayeredSurface::new(),
@@ -201,8 +216,9 @@ impl App {
             stage: Stage::new(Shot::new(Frame::Sit(View::Quarter), true)),
             trail: Trail::create(instance)?,
             play: Play::default(),
-            play_on: true,
-            mood_on: true,
+            play_on: prefs.play,
+            mood_on: prefs.mood,
+            prefs,
             system: Reader::default(),
             reading: Reading::default(),
             real_reading: Reading::default(),
@@ -261,6 +277,7 @@ impl App {
         if self.fullscreen {
             self.hide();
             self.study_on(dt, false, true);
+            self.look_for_update(now, true);
             // 卡片还开着就照常走，滑动和念单词不会变慢。
             return Some(if self.desk.card.is_open() {
                 IDLE_WAIT_MS
@@ -275,6 +292,7 @@ impl App {
 
         let busy = self.menu.is_visible() || self.is_held();
         self.study_on(dt, input.left_down, busy);
+        self.look_for_update(now, busy || input.left_down);
 
         let before = self.follower.center;
         let active = self.is_held();
@@ -671,12 +689,37 @@ impl App {
                         .as_ref()
                         .map(Study::pace)
                         .unwrap_or_default(),
+                    review: self
+                        .desk
+                        .study
+                        .as_ref()
+                        .map(Study::review)
+                        .unwrap_or_default(),
                 },
             );
         }
     }
 
+    /// 记住菜单里选的，下次打开还是一样。单词卡的几项由 `Study` 自己存。
+    fn remember(&mut self, action: MenuAction) {
+        let saved = self.prefs.change(|p| match action {
+            MenuAction::Follow(on) => p.follow = on,
+            MenuAction::ResetToTaskbar => p.follow = false,
+            MenuAction::Skin(skin) => p.skin = skin,
+            MenuAction::Size(v) => p.size = v,
+            MenuAction::Speed(v) => p.speed = v,
+            MenuAction::Play(on) => p.play = on,
+            MenuAction::Mood(on) => p.mood = on,
+            MenuAction::Lang(lang) => p.lang = Some(lang),
+            _ => {}
+        });
+        if let Err(err) = saved {
+            eprintln!("{}: {err}", text().book_failed);
+        }
+    }
+
     fn handle_menu(&mut self, action: MenuAction) {
+        self.remember(action);
         match action {
             MenuAction::Follow(on) => {
                 self.follow_on = on;
@@ -719,11 +762,15 @@ impl App {
             }
             MenuAction::Draw
             | MenuAction::Book
-            | MenuAction::Feed
             | MenuAction::Pace(_)
+            | MenuAction::Review(_)
             | MenuAction::Deck(_)
             | MenuAction::AiSettings
             | MenuAction::Voices => self.learn(action),
+            MenuAction::Update => {
+                let notice = self.updates.ask();
+                self.tell(notice);
+            }
             MenuAction::Scoot => self.brain.scoot(true),
             MenuAction::Show => self.brain.show_all(),
             MenuAction::Trick => self.brain.perform(),
@@ -953,7 +1000,7 @@ impl Drop for SingleInstance {
 }
 
 /// 运行到退出。自检模式返回是否全部通过。
-pub fn run(self_test: Option<Suite>, skin: Skin) -> Result<bool, String> {
+pub fn run(self_test: Option<Suite>, skin: Skin, prefs: Prefs) -> Result<bool, String> {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let Some(_instance) = SingleInstance::acquire()? else {
         eprintln!("{}", text().already_running);
@@ -991,7 +1038,9 @@ pub fn run(self_test: Option<Suite>, skin: Skin) -> Result<bool, String> {
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-    let app = Box::new(RefCell::new(App::new(hwnd, instance, self_test, skin)?));
+    let app = Box::new(RefCell::new(App::new(
+        hwnd, instance, self_test, skin, prefs,
+    )?));
     if let Err(err) = mouse::listen(hwnd, instance) {
         // 收不到按键和滚轮，其他功能照常。
         eprintln!("{}: {err}", text().mouse_off);

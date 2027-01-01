@@ -3,14 +3,21 @@
 use std::process::ExitCode;
 
 #[cfg(target_os = "macos")]
-use moni_core::{skin, text};
+use moni_core::{prefs::Prefs, skin, text};
 
 #[cfg(target_os = "macos")]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // 自检不看也不改用户的设置。
+    let prefs = if args.contains(&"--self-test") {
+        Prefs::default()
+    } else {
+        moni_cat_mac::mac::saved_prefs()
+    };
+    let lang = prefs.lang.unwrap_or_else(moni_cat_mac::mac::system_lang);
     let Some((skin, args)) =
-        text::start(&args, moni_cat_mac::mac::system_lang()).and_then(|args| skin::start(&args))
+        text::start(&args, lang).and_then(|args| skin::start(&args, prefs.skin))
     else {
         eprintln!(
             "{}: moni-cat-mac [--lang zh | en | ja] [--skin cat | frog | rabbit | plush] [--self-test]",
@@ -30,7 +37,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match moni_cat_mac::mac::run(self_test, skin) {
+    match moni_cat_mac::mac::run(self_test, skin, prefs) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("moni-cat-mac {}: {err}", t.failed);

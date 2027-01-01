@@ -244,8 +244,10 @@ fn plain_request(
 /// 为什么没有答案。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Trouble {
-    /// 还没绑定，或者钥匙圈不让读。
+    /// 还没绑定。
     NoKey,
+    /// 存着，但钥匙圈不让读：程序更新过，系统要用户再同意一次。
+    Locked,
     BadKey,
     /// 额度用完或者问得太快。
     Quota,
@@ -260,6 +262,7 @@ impl Trouble {
     pub fn message(&self, t: &Text) -> String {
         match self {
             Self::NoKey => t.ai_no_key.to_owned(),
+            Self::Locked => t.ai_locked.to_owned(),
             Self::BadKey => t.ai_bad_key.to_owned(),
             Self::Quota => t.ai_quota.to_owned(),
             Self::Network => t.ai_network.to_owned(),

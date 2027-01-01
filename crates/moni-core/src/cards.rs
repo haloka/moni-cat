@@ -7,8 +7,10 @@
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, io};
+
+use crate::text::Text;
 
 /// 线上词库放在哪里。
 pub(crate) const ONLINE: &str = "https://raw.githubusercontent.com/haloka/moni-cat/main/cards";
@@ -16,7 +18,7 @@ pub(crate) const ONLINE: &str = "https://raw.githubusercontent.com/haloka/moni-c
 const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 /// 每种语言有几个字典。
 pub const DICTIONARIES: usize = 3;
-/// 喂进来的单词最多几个字。
+/// 加进单词本的单词最多几个字。
 const LONGEST_WORD: usize = 40;
 /// 圈选时顺便带上的例句最多几个字，再长卡片放不下。
 const LONGEST_SENTENCE: usize = 90;
@@ -142,7 +144,7 @@ impl Deck {
     }
 }
 
-/// 学习节奏：多久自己跳出一张卡。
+/// 多久自己跳出一张卡。新单词和复习各选各的。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Pace {
     /// 集中学习：回答完马上换下一张。
@@ -159,6 +161,15 @@ pub enum Pace {
 impl Pace {
     pub const ALL: [Self; 6] = [
         Self::Focus,
+        Self::Minutes5,
+        Self::Minutes10,
+        Self::Minutes30,
+        Self::Minutes60,
+        Self::Off,
+    ];
+
+    /// 复习能选的。一直翻单词本就是“单词本”那一项，不用再来一个集中学习。
+    pub const REVIEW: [Self; 5] = [
         Self::Minutes5,
         Self::Minutes10,
         Self::Minutes30,
@@ -187,6 +198,56 @@ impl Pace {
             Self::Minutes60 => 60,
         };
         rested >= Duration::from_secs(minutes * 60)
+    }
+}
+
+/// 上一张收起来之后，至少隔这么久才跳下一张：新单词和复习同时到时间也不会连着跳。
+const BREATH: Duration = Duration::from_secs(120);
+
+/// 什么时候该跳出卡片。新单词和复习分开计时，卡片开着的时候都不走。
+#[derive(Debug, Default)]
+pub struct Reminder {
+    /// 上一次计时到哪里，卡片开着时为空。
+    last: Option<Instant>,
+    /// 这一种上次出现之后，卡片收着的时间。
+    deck: Duration,
+    book: Duration,
+    /// 上一张（不管哪种）收起来多久了。
+    quiet: Duration,
+}
+
+impl Reminder {
+    /// 卡片开着时每帧叫一次。
+    pub fn showing(&mut self, pile: Pile) {
+        self.last = None;
+        self.quiet = Duration::ZERO;
+        match pile {
+            Pile::Deck => self.deck = Duration::ZERO,
+            Pile::Book => self.book = Duration::ZERO,
+        }
+    }
+
+    /// 卡片收着时每帧叫一次。刚收起来的那一次返回真。
+    pub fn resting(&mut self, now: Instant) -> bool {
+        let Some(last) = self.last.replace(now) else {
+            return true;
+        };
+        let more = now.duration_since(last);
+        for time in [&mut self.deck, &mut self.book, &mut self.quiet] {
+            *time += more;
+        }
+        false
+    }
+
+    /// 现在该跳出哪一种。单词本空着就没有复习。
+    pub fn due(&self, study: &Study) -> Option<Pile> {
+        if self.quiet < BREATH {
+            None
+        } else if study.saved() > 0 && study.review().is_due(self.book) {
+            Some(Pile::Book)
+        } else {
+            study.pace().is_due(self.deck).then_some(Pile::Deck)
+        }
     }
 }
 
@@ -300,7 +361,7 @@ pub enum Pile {
     Book,
 }
 
-/// 复制的内容为什么喂不进去。
+/// 圈选的字为什么放不进单词本。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refused {
     /// 没有日语或英语。
@@ -399,6 +460,9 @@ pub struct Study {
     dir: PathBuf,
     deck: Deck,
     pace: Pace,
+    review: Pace,
+    /// 正在看的是跳出来复习的那一张，看完就收起来。
+    once: bool,
     times: u8,
     swiped: bool,
     cards: Vec<Card>,
@@ -445,12 +509,16 @@ impl Study {
         let deck = Deck::ALL.into_iter().find(|d| d.name() == name.trim());
         let name = read(&dir.join("pace.txt"))?;
         let pace = Pace::ALL.into_iter().find(|p| p.name() == name.trim());
+        let name = read(&dir.join("review.txt"))?;
+        let review = Pace::REVIEW.into_iter().find(|p| p.name() == name.trim());
         let swiped = dir.join("swiped.txt").exists();
         let times = read(&dir.join("times.txt"))?.trim().parse().unwrap_or(1);
         Ok(Self {
             dir,
             deck: deck.unwrap_or_default(),
             pace: pace.unwrap_or_default(),
+            review: review.unwrap_or_default(),
+            once: false,
             times,
             swiped,
             cards: Vec::new(),
@@ -520,17 +588,66 @@ impl Study {
         self.pace
     }
 
-    /// 换学习节奏，下次打开还是它。
+    /// 换多久一个新单词，下次打开还是它。
     pub fn set_pace(&mut self, pace: Pace) -> io::Result<()> {
         self.pace = pace;
         write(&self.dir.join("pace.txt"), pace.name())
     }
 
+    pub fn review(&self) -> Pace {
+        self.review
+    }
+
+    /// 换多久复习一个，下次打开还是它。
+    pub fn set_review(&mut self, pace: Pace) -> io::Result<()> {
+        self.review = pace;
+        write(&self.dir.join("review.txt"), pace.name())
+    }
+
+    /// 卡片的标题：是新单词还是复习，以及从哪里来的。
+    pub fn title(&self, t: &Text) -> String {
+        match self.pile {
+            Pile::Deck => {
+                let index = Deck::ALL.iter().position(|d| *d == self.deck);
+                let deck = t.deck_names[index.unwrap_or_default()];
+                format!("{} · {deck}", t.new_word)
+            }
+            Pile::Book => format!("{} · {} {}", t.old_word, t.word_book, self.saved.len()),
+        }
+    }
+
+    /// 答完这张是不是接着下一张：集中学习和自己翻单词本时才是。
+    pub fn goes_on(&self) -> bool {
+        match self.pile {
+            Pile::Deck => self.pace == Pace::Focus,
+            Pile::Book => !self.once,
+        }
+    }
+
+    /// 打开了自动播放：不止复习这一张，接着翻下去。
+    pub fn keep_going(&mut self) {
+        self.once = false;
+    }
+
     /// 开始看这一叠的第一张。
     pub fn start(&mut self, pile: Pile) {
         self.pile = pile;
-        self.queue.clear();
+        self.once = false;
+        if pile == Pile::Book {
+            self.queue.clear();
+        }
         self.current = None;
+        self.next();
+    }
+
+    /// 从单词本里拿一张复习。一轮里每张只出现一次，不会老是同一张。
+    pub fn remind(&mut self) {
+        self.pile = Pile::Book;
+        self.once = true;
+        // 移出去的词不占位子。
+        let saved: HashSet<_> = self.saved.iter().map(|(s, c)| (*s, &*c.word)).collect();
+        self.queue
+            .retain(|(s, word)| saved.contains(&(*s, &**word)));
         self.next();
     }
 
@@ -561,28 +678,13 @@ impl Study {
                 }
             }
         }
-        self.next();
+        if self.pile == Pile::Book && self.once {
+            // 下一张留到下次再拿。
+            self.current = None;
+        } else {
+            self.next();
+        }
         Ok(())
-    }
-
-    /// 把复制来的单词放进单词本，并翻到那张。词库里有就带上读音和例句，没有就找一句用到它的。
-    pub fn feed(&mut self, text: &str) -> io::Result<Result<(), Refused>> {
-        let (speech, word) = match one_word(text) {
-            Ok(found) => found,
-            Err(why) => return Ok(Err(why)),
-        };
-        let card = match self.find_saved(speech, word) {
-            Some(i) => self.saved[i].1.clone(),
-            None => {
-                let card = self.look_up(speech, word);
-                self.save(speech, card.clone())?;
-                card
-            }
-        };
-        self.pile = Pile::Book;
-        self.queue.clear();
-        self.current = Some((speech, card));
-        Ok(Ok(()))
     }
 
     /// 把卡片或解释里圈选的字放进单词本，正在看的那张不变。`text` 是圈选的地方的全文，
@@ -827,6 +929,11 @@ mod tests {
         s.current().unwrap().1.word.clone()
     }
 
+    /// 圈选一个词放进单词本。
+    fn add(s: &mut Study, word: &str) -> Result<Picked, Refused> {
+        s.pick(word, 0, word.encode_utf16().count()).unwrap()
+    }
+
     const SMALL: &str =
         "word\treading\texample\tsource\tnew\n一\tいち\t一つ。\t1\tx\n二\tに\t二つ。\t2\n";
 
@@ -887,6 +994,12 @@ mod tests {
             s.set_pace(pace).unwrap();
             assert_eq!(home.open().pace(), pace);
         }
+        assert_eq!(s.review(), Pace::Off, "两种分开记");
+        for pace in Pace::REVIEW {
+            s.set_review(pace).unwrap();
+            assert_eq!(home.open().review(), pace);
+        }
+        assert_eq!(home.open().pace(), Pace::Off);
         assert_eq!(s.deck(), Deck::JaN3);
         s.set_deck(Deck::En4).unwrap();
         s.start(Pile::Deck);
@@ -899,7 +1012,7 @@ mod tests {
         let home = Home::new("round");
         let mut s = home.open();
         for w in ["apple", "river", "stone", "cloud"] {
-            s.feed(w).unwrap().unwrap();
+            add(&mut s, w).unwrap();
         }
         s.start(Pile::Book);
         let mut seen = HashSet::new();
@@ -985,32 +1098,114 @@ mod tests {
     }
 
     #[test]
-    fn fed_words_bring_their_reading_and_example() {
-        let home = Home::new("feed");
+    fn added_words_bring_their_reading_and_example() {
+        let home = Home::new("add");
         let mut s = home.open();
+        let last = |s: &Study| s.saved.last().unwrap().clone();
         let known = parse(Deck::JaN2.built_in()).unwrap().remove(0);
-        s.feed(&format!(" {}。\n", known.word)).unwrap().unwrap();
-        assert_eq!(s.current().unwrap(), &(Speech::Ja, known));
-        assert_eq!(s.pile(), Pile::Book);
-        s.feed("Sentiment").unwrap().unwrap();
-        assert_eq!(word(&s), "sentiment");
-        s.feed("sentiment").unwrap().unwrap();
-        assert_eq!(s.saved(), 2, "同一个词不存两次");
+        add(&mut s, &format!(" {}。\n", known.word)).unwrap();
+        assert_eq!(last(&s), (Speech::Ja, known));
+        add(&mut s, "Sentiment").unwrap();
+        assert_eq!(last(&s).1.word, "sentiment");
+        let again = add(&mut s, "sentiment");
+        assert_eq!(again, Ok(Picked::Already("sentiment".to_owned())));
         // 词库里没有的也收，只是没有读音。
-        s.feed("zzyzx").unwrap().unwrap();
-        assert_eq!(s.current().unwrap().1.example, "");
+        add(&mut s, "zzyzx").unwrap();
+        assert_eq!(last(&s).1.example, "");
 
         // 只写假名：唯一的认得出，同音的不乱猜。
-        s.feed("とけこむ").unwrap().unwrap();
-        assert_eq!(word(&s), "溶け込む");
-        s.feed("こうせい").unwrap().unwrap();
-        assert_eq!(word(&s), "こうせい");
+        add(&mut s, "とけこむ").unwrap();
+        assert_eq!(last(&s).1.word, "溶け込む");
+        add(&mut s, "こうせい").unwrap();
+        assert_eq!(last(&s).1.word, "こうせい");
 
-        assert_eq!(s.feed("  123 ").unwrap(), Err(Refused::Nothing));
-        assert_eq!(s.feed("").unwrap(), Err(Refused::Nothing));
-        assert_eq!(s.feed(&"あ".repeat(41)).unwrap(), Err(Refused::TooLong));
-        assert_eq!(s.feed("two\nlines").unwrap(), Err(Refused::TooLong));
+        assert_eq!(add(&mut s, "  123 "), Err(Refused::Nothing));
+        assert_eq!(add(&mut s, ""), Err(Refused::Nothing));
+        assert_eq!(add(&mut s, &"あ".repeat(41)), Err(Refused::TooLong));
+        assert_eq!(add(&mut s, "two\nlines"), Err(Refused::TooLong));
         assert_eq!(home.open().saved(), 5);
+    }
+
+    #[test]
+    fn a_reminder_shows_one_card_and_goes_round_the_whole_book() {
+        let home = Home::new("remind");
+        let mut s = home.open();
+        for w in ["apple", "river", "stone", "cloud"] {
+            add(&mut s, w).unwrap();
+        }
+        let mut seen = HashSet::new();
+        for _ in 0..4 {
+            s.remind();
+            assert!(!s.goes_on(), "看完一张就收起来");
+            seen.insert(word(&s));
+            s.answer(true).unwrap();
+            // 中间学了新单词也不打乱这一轮。
+            s.start(Pile::Deck);
+        }
+        assert_eq!(seen.len(), 4);
+        // 移出去的词不再出现。
+        for left in (0..4).rev() {
+            s.remind();
+            assert!(s.current().is_some());
+            s.answer(false).unwrap();
+            assert_eq!(s.saved(), left);
+        }
+        s.remind();
+        assert!(s.current().is_none());
+        // 自己翻的，或者开了自动播放，就一直翻下去。
+        s.keep_going();
+        assert!(s.goes_on());
+        s.remind();
+        s.start(Pile::Book);
+        assert!(s.goes_on());
+    }
+
+    #[test]
+    fn new_words_and_reviews_keep_their_own_time() {
+        let home = Home::new("both");
+        let mut s = home.open();
+        s.set_pace(Pace::Minutes5).unwrap();
+        s.set_review(Pace::Minutes10).unwrap();
+        // 每分钟看一次，跳出来就看完马上收起来；记下第几分钟跳了哪种。
+        let run = |s: &Study| {
+            let (mut r, start) = (Reminder::default(), Instant::now());
+            let mut popped = Vec::new();
+            r.resting(start);
+            for minute in 1..=20 {
+                let now = start + Duration::from_secs(minute * 60);
+                r.resting(now);
+                if let Some(pile) = r.due(s) {
+                    popped.push((minute, pile));
+                    r.showing(pile);
+                    assert!(r.resting(now), "刚收起来");
+                }
+            }
+            popped
+        };
+        let deck = [5, 10, 15, 20].map(|m| (m, Pile::Deck));
+        assert_eq!(run(&s), deck, "单词本空着就只有新单词");
+        add(&mut s, "apple").unwrap();
+        let (new, old) = (Pile::Deck, Pile::Book);
+        assert_eq!(
+            run(&s),
+            [(5, new), (10, old), (12, new), (17, new), (20, old)]
+        );
+        s.set_pace(Pace::Off).unwrap();
+        assert_eq!(run(&s), [(10, old), (20, old)]);
+        s.set_review(Pace::Off).unwrap();
+        assert_eq!(run(&s), []);
+    }
+
+    #[test]
+    fn the_title_says_whether_the_word_is_new() {
+        let home = Home::new("title");
+        let mut s = home.open();
+        let t = crate::text::Lang::Zh.text();
+        s.start(Pile::Deck);
+        assert_eq!(s.title(t), "新单词 · 日语 N3");
+        add(&mut s, "apple").unwrap();
+        s.start(Pile::Book);
+        assert_eq!(s.title(t), "复习 · 单词本 1");
     }
 
     #[test]
