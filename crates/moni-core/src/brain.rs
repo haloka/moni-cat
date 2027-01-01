@@ -166,7 +166,26 @@ impl Groom {
     }
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        Self::Sit(View::Quarter)
+    }
+}
+
 impl Frame {
+    /// `index` 反过来查；没有的编号、眼睛图层返回空。专属动作各角色张数不同，用之前再和 `Skin::count` 比。
+    pub fn from_index(index: usize) -> Option<Self> {
+        static ALL: std::sync::OnceLock<Vec<Frame>> = std::sync::OnceLock::new();
+        let all = ALL.get_or_init(all_frames);
+        let first = 135 + Trick::total();
+        match index {
+            0..130 => all.get(index).copied(),
+            130..135 => None,
+            i if i < first => all.get(i - 5).copied(),
+            i => u8::try_from(i - first).ok().map(Self::Special),
+        }
+    }
+
     /// 在 `frames::frames` 里的位置，顺序与 pack.py 的 ORDER 一致。
     pub const fn index(self) -> usize {
         match self {
@@ -1229,7 +1248,6 @@ impl Brain {
 }
 
 /// 每个角色都有的画面（不含眼睛图层和专属动作），按 `index` 排列。
-#[cfg(test)]
 pub fn all_frames() -> Vec<Frame> {
     let mut v = Vec::new();
     for view in [View::Front, View::Quarter, View::Side] {

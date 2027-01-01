@@ -133,6 +133,8 @@ pub struct Text {
     pub cat_failed: &'static str,
     pub smear_failed: &'static str,
     pub icon_failed: &'static str,
+    /// 动物园。
+    pub zoo: crate::zoo::words::Words,
 }
 
 static ZH: Text = Text {
@@ -261,6 +263,7 @@ static ZH: Text = Text {
     cat_failed: "猫没画出来",
     smear_failed: "印子没画出来",
     icon_failed: "菜单栏图标没画出来",
+    zoo: crate::zoo::words::ZH,
 };
 
 static EN: Text = Text {
@@ -396,6 +399,7 @@ static EN: Text = Text {
     cat_failed: "Failed to render cat",
     smear_failed: "Failed to render trail",
     icon_failed: "Failed to create menu bar icon",
+    zoo: crate::zoo::words::EN,
 };
 
 static JA: Text = Text {
@@ -531,6 +535,7 @@ static JA: Text = Text {
     cat_failed: "猫の描画に失敗しました",
     smear_failed: "跡の描画に失敗しました",
     icon_failed: "メニューバーアイコンの作成に失敗しました",
+    zoo: crate::zoo::words::JA,
 };
 
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);

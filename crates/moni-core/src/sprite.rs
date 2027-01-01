@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 use crate::brain::Frame;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
 use crate::skin::Skin;
 use crate::stage::{Shot, Stage};
 
@@ -27,6 +29,7 @@ const STAR_BGR: [f32; 3] = [0.62, 0.91, 1.0];
 const EYES: std::ops::Range<usize> = 130..135;
 
 /// 缩放好的一帧，带细边。
+#[derive(Clone)]
 struct Scaled {
     width: i32,
     height: i32,
@@ -286,11 +289,28 @@ impl Pose {
     }
 }
 
+type Frames = Arc<Vec<Scaled>>;
+type Known = (Skin, u32, Weak<Vec<Scaled>>);
+
+/// 同一个角色、同一个大小只缩放一次，几只动物共用；没人用了就释放。
+fn frames_of(skin: Skin, size_px: u32) -> Result<Frames, String> {
+    static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.retain(|k| k.2.strong_count() > 0);
+    let same = known.iter().find(|k| (k.0, k.1) == (skin, size_px));
+    if let Some(frames) = same.and_then(|k| k.2.upgrade()) {
+        return Ok(frames);
+    }
+    let frames = Arc::new(scale_all(skin, size_px)?);
+    known.push((skin, size_px, Arc::downgrade(&frames)));
+    Ok(frames)
+}
+
 #[derive(Default)]
 pub struct Canvas {
     skin: Skin,
     size_px: u32,
-    frames: Vec<Scaled>,
+    frames: Frames,
     pub side: u32,
     pub bgra: Vec<u8>,
     solid: Vec<u8>,
@@ -331,7 +351,7 @@ impl Canvas {
 
     pub fn draw(&mut self, pose: Pose) -> Result<(), String> {
         if (self.skin, self.size_px) != (pose.skin, pose.size_px) || self.frames.is_empty() {
-            self.frames = scale_all(pose.skin, pose.size_px)?;
+            self.frames = frames_of(pose.skin, pose.size_px)?;
             (self.skin, self.size_px) = (pose.skin, pose.size_px);
         }
         self.side = canvas_side(pose.size_px);
@@ -822,7 +842,7 @@ mod tests {
                 let base = pose(skin, size, frame, right, 0.0, 0.0);
                 face.draw(base).unwrap();
                 let index = frame.eyes().unwrap().0;
-                face.frames[index].bgra.fill([0; 4]);
+                Arc::make_mut(&mut face.frames)[index].bgra.fill([0; 4]);
                 face.draw(base).unwrap();
 
                 let look = |gaze| {

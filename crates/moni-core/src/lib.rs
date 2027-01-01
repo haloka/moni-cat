@@ -25,3 +25,4 @@ pub mod text;
 pub mod trick;
 mod trick_frames;
 pub mod vitals;
+pub mod zoo;
